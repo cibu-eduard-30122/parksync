@@ -1,0 +1,7 @@
+numpy>=1.26
+fastapi>=0.110
+uvicorn>=0.29
+websockets>=12   # WebSocket pentru harta live (uvicorn nu are suport fără el)
+# doar pentru testul de interoperabilitate cu un client MQTT standard
+paho-mqtt>=2.0
+pytest>=8

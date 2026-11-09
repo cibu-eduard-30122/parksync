@@ -1,0 +1,443 @@
+{
+ "args": {
+  "speed": 60,
+  "start_h": 7.5,
+  "loss": 0.2,
+  "max_sensors": 4000,
+  "policy": "coalesce",
+  "port": 8080,
+  "experiment": true
+ },
+ "attack": {
+  "forged": 50,
+  "unknown": 50,
+  "corrupt": 50,
+  "replay": 50
+ },
+ "phases": [
+  {
+   "phase": "1 normal",
+   "accuracy": 0.999,
+   "truth_age_s": 0.1,
+   "lat": {
+    "p50": 3,
+    "p95": 313,
+    "p99": 860,
+    "max": 1974,
+    "n": 5000
+   },
+   "msgs_per_s": 227.4,
+   "silent": 0,
+   "seen": 4000,
+   "gw": {
+    "status": "online",
+    "rx": 18456,
+    "accepted": 14978,
+    "bad_crc": 0,
+    "bad_mac": 0,
+    "unknown": 0,
+    "duplicate": 3459,
+    "replay": 19,
+    "coalesced": 0,
+    "max_buffer": 18,
+    "buffer": 0,
+    "published": 14978,
+    "reconnects": 0
+   },
+   "fleet": {
+    "msgs": 14388,
+    "attempts": 22099,
+    "acked": 14112,
+    "failed": 208,
+    "dropped_up": 4416,
+    "dropped_ack": 3571,
+    "acks": 0,
+    "sensors": 4000,
+    "real_s": 50.1,
+    "sim_h": 0.83,
+    "pending": 68,
+    "attempts_per_sensor_day": 158.8,
+    "battery_years_est": 5.9,
+    "ack_ratio": 0.9855
+   },
+   "backend": {
+    "spot_msgs": 15226,
+    "retained": 0,
+    "dup": 0,
+    "changes": 5640,
+    "count_msgs": 490
+   },
+   "down": []
+  },
+  {
+   "phase": "2 atac radio",
+   "accuracy": 0.9985,
+   "truth_age_s": 0.2,
+   "lat": {
+    "p50": 3,
+    "p95": 314,
+    "p99": 852,
+    "max": 1899,
+    "n": 1092
+   },
+   "msgs_per_s": 222.7,
+   "silent": 0,
+   "seen": 4000,
+   "gw": {
+    "status": "online",
+    "rx": 20282,
+    "accepted": 16301,
+    "bad_crc": 50,
+    "bad_mac": 50,
+    "unknown": 50,
+    "duplicate": 3760,
+    "replay": 71,
+    "coalesced": 0,
+    "max_buffer": 18,
+    "buffer": 0,
+    "published": 16301,
+    "reconnects": 0
+   },
+   "fleet": {},
+   "backend": {
+    "spot_msgs": 16578,
+    "retained": 0,
+    "dup": 0,
+    "changes": 5839,
+    "count_msgs": 531
+   },
+   "down": []
+  },
+  {
+   "phase": "3a broker c\u0103zut (15 s)",
+   "accuracy": 0.917,
+   "truth_age_s": 0.1,
+   "lat": {
+    "p50": null,
+    "p95": null,
+    "p99": null,
+    "max": null,
+    "n": 0
+   },
+   "msgs_per_s": 0.0,
+   "silent": 1,
+   "seen": 4000,
+   "gw": {
+    "status": "online",
+    "rx": 20282,
+    "accepted": 16301,
+    "bad_crc": 50,
+    "bad_mac": 50,
+    "unknown": 50,
+    "duplicate": 3760,
+    "replay": 71,
+    "coalesced": 0,
+    "max_buffer": 18,
+    "buffer": 0,
+    "published": 16301,
+    "reconnects": 0
+   },
+   "fleet": {
+    "msgs": 19904,
+    "attempts": 30616,
+    "acked": 19552,
+    "failed": 297,
+    "dropped_up": 6126,
+    "dropped_ack": 4938,
+    "acks": 0,
+    "sensors": 4000,
+    "real_s": 75.1,
+    "sim_h": 1.25,
+    "pending": 55,
+    "attempts_per_sensor_day": 146.7,
+    "battery_years_est": 6.3,
+    "ack_ratio": 0.985
+   },
+   "backend": {
+    "spot_msgs": 16658,
+    "retained": 0,
+    "dup": 0,
+    "changes": 5849,
+    "count_msgs": 531
+   },
+   "down": [
+    "broker"
+   ]
+  },
+  {
+   "phase": "3 dup\u0103 pana de broker (20 s)",
+   "accuracy": 0.99975,
+   "truth_age_s": 0.1,
+   "lat": {
+    "p50": 254,
+    "p95": 8250,
+    "p99": 9153,
+    "max": 10334,
+    "n": 5000
+   },
+   "msgs_per_s": 231.5,
+   "silent": 0,
+   "seen": 4000,
+   "gw": {
+    "status": "online",
+    "rx": 30053,
+    "accepted": 24197,
+    "bad_crc": 50,
+    "bad_mac": 50,
+    "unknown": 50,
+    "duplicate": 5627,
+    "replay": 79,
+    "coalesced": 701,
+    "max_buffer": 3992,
+    "buffer": 0,
+    "published": 23507,
+    "reconnects": 4
+   },
+   "fleet": {
+    "msgs": 24295,
+    "attempts": 37315,
+    "acked": 23886,
+    "failed": 363,
+    "dropped_up": 7399,
+    "dropped_ack": 6022,
+    "acks": 0,
+    "sensors": 4000,
+    "real_s": 95.2,
+    "sim_h": 1.59,
+    "pending": 46,
+    "attempts_per_sensor_day": 141.1,
+    "battery_years_est": 6.5,
+    "ack_ratio": 0.985
+   },
+   "backend": {
+    "spot_msgs": 23816,
+    "retained": 0,
+    "dup": 0,
+    "changes": 6709,
+    "count_msgs": 625
+   },
+   "down": []
+  },
+  {
+   "phase": "3b revenire complet\u0103",
+   "accuracy": 0.99925,
+   "truth_age_s": 0.1,
+   "lat": {
+    "p50": 3,
+    "p95": 314,
+    "p99": 854,
+    "max": 1912,
+    "n": 5000
+   },
+   "msgs_per_s": 218.6,
+   "silent": 0,
+   "seen": 4000,
+   "gw": {
+    "status": "online",
+    "rx": 36975,
+    "accepted": 29799,
+    "bad_crc": 50,
+    "bad_mac": 50,
+    "unknown": 50,
+    "duplicate": 6940,
+    "replay": 86,
+    "coalesced": 702,
+    "max_buffer": 3992,
+    "buffer": 0,
+    "published": 29109,
+    "reconnects": 4
+   },
+   "fleet": {
+    "msgs": 29698,
+    "attempts": 45655,
+    "acked": 29194,
+    "failed": 451,
+    "dropped_up": 9100,
+    "dropped_ack": 7359,
+    "acks": 0,
+    "sensors": 4000,
+    "real_s": 120.2,
+    "sim_h": 2.0,
+    "pending": 53,
+    "attempts_per_sensor_day": 136.7,
+    "battery_years_est": 6.7,
+    "ack_ratio": 0.9848
+   },
+   "backend": {
+    "spot_msgs": 29272,
+    "retained": 0,
+    "dup": 0,
+    "changes": 7526,
+    "count_msgs": 793
+   },
+   "down": []
+  },
+  {
+   "phase": "4 gateway c\u0103zut (10 s)",
+   "accuracy": 0.94375,
+   "truth_age_s": 0.1,
+   "lat": {
+    "p50": 3,
+    "p95": 315,
+    "p99": 857,
+    "max": 1912,
+    "n": 5000
+   },
+   "msgs_per_s": 0.0,
+   "silent": 0,
+   "seen": 4000,
+   "gw": {
+    "status": "offline",
+    "rx": 36975,
+    "accepted": 29799,
+    "bad_crc": 50,
+    "bad_mac": 50,
+    "unknown": 50,
+    "duplicate": 6940,
+    "replay": 86,
+    "coalesced": 702,
+    "max_buffer": 3992,
+    "buffer": 0,
+    "published": 29109,
+    "reconnects": 4
+   },
+   "fleet": {
+    "msgs": 31922,
+    "attempts": 52770,
+    "acked": 29673,
+    "failed": 1352,
+    "dropped_up": 10531,
+    "dropped_ack": 7476,
+    "acks": 0,
+    "udp_errors": 1691,
+    "sensors": 4000,
+    "real_s": 130.2,
+    "sim_h": 2.17,
+    "pending": 897,
+    "attempts_per_sensor_day": 145.9,
+    "battery_years_est": 6.4,
+    "ack_ratio": 0.9564
+   },
+   "backend": {
+    "spot_msgs": 29416,
+    "retained": 0,
+    "dup": 0,
+    "changes": 7546,
+    "count_msgs": 896
+   },
+   "down": [
+    "gateway"
+   ]
+  },
+  {
+   "phase": "4b dup\u0103 repornire gateway (10 s)",
+   "accuracy": 0.9675,
+   "truth_age_s": 0.1,
+   "lat": {
+    "p50": 3,
+    "p95": 1853,
+    "p99": 1902,
+    "max": 1939,
+    "n": 2392
+   },
+   "msgs_per_s": 239.2,
+   "silent": 4,
+   "seen": 4000,
+   "gw": {
+    "status": "online",
+    "rx": 2479,
+    "accepted": 2074,
+    "bad_crc": 0,
+    "bad_mac": 0,
+    "unknown": 0,
+    "duplicate": 392,
+    "replay": 13,
+    "coalesced": 0,
+    "max_buffer": 20,
+    "buffer": 3,
+    "published": 2071,
+    "reconnects": 0
+   },
+   "fleet": {
+    "msgs": 34176,
+    "attempts": 58819,
+    "acked": 31343,
+    "failed": 2782,
+    "dropped_up": 11747,
+    "dropped_ack": 7875,
+    "acks": 0,
+    "udp_errors": 2391,
+    "sensors": 4000,
+    "real_s": 140.2,
+    "sim_h": 2.34,
+    "pending": 51,
+    "attempts_per_sensor_day": 151.0,
+    "battery_years_est": 6.2,
+    "ack_ratio": 0.9185
+   },
+   "backend": {
+    "spot_msgs": 31812,
+    "retained": 0,
+    "dup": 0,
+    "changes": 7923,
+    "count_msgs": 978
+   },
+   "down": []
+  },
+  {
+   "phase": "4c dup\u0103 un heartbeat (25 s)",
+   "accuracy": 0.999,
+   "truth_age_s": 0.1,
+   "lat": {
+    "p50": 3,
+    "p95": 313,
+    "p99": 849,
+    "max": 1917,
+    "n": 3366
+   },
+   "msgs_per_s": 224.1,
+   "silent": 3,
+   "seen": 4000,
+   "gw": {
+    "status": "online",
+    "rx": 6932,
+    "accepted": 5663,
+    "bad_crc": 0,
+    "bad_mac": 0,
+    "unknown": 0,
+    "duplicate": 1249,
+    "replay": 20,
+    "coalesced": 0,
+    "max_buffer": 20,
+    "buffer": 0,
+    "published": 5663,
+    "reconnects": 0
+   },
+   "fleet": {
+    "msgs": 37515,
+    "attempts": 64000,
+    "acked": 34626,
+    "failed": 2832,
+    "dropped_up": 12795,
+    "dropped_ack": 8725,
+    "acks": 0,
+    "udp_errors": 2391,
+    "sensors": 4000,
+    "real_s": 155.3,
+    "sim_h": 2.59,
+    "pending": 57,
+    "attempts_per_sensor_day": 148.4,
+    "battery_years_est": 6.3,
+    "ack_ratio": 0.9244
+   },
+   "backend": {
+    "spot_msgs": 35188,
+    "retained": 0,
+    "dup": 0,
+    "changes": 8564,
+    "count_msgs": 1084
+   },
+   "down": []
+  }
+ ]
+}

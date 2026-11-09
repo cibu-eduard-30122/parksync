@@ -1,0 +1,206 @@
+<!doctype html>
+<html lang="ro">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ParkSync Cluj</title>
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
+<style>
+  :root { --bg:#f6f7f9; --panel:#ffffff; --ink:#1d2330; --muted:#667085; --line:#e4e7ec;
+          --free:#16a34a; --mid:#f59e0b; --full:#dc2626; --accent:#2563eb; }
+  * { box-sizing: border-box; }
+  html, body { margin:0; height:100%; font:14px/1.4 system-ui, -apple-system, "Segoe UI", sans-serif; color:var(--ink); background:var(--bg); }
+  #app { display:grid; grid-template-columns: 340px 1fr; height:100%; }
+  aside { background:var(--panel); border-right:1px solid var(--line); padding:16px; overflow:auto; }
+  #map { height:100%; }
+  h1 { font-size:20px; margin:0 0 2px; letter-spacing:-.01em; }
+  .sub { color:var(--muted); margin:0 0 14px; font-size:13px; }
+  .clock { display:flex; align-items:center; gap:8px; margin:6px 0 4px; }
+  .clock b { font-size:28px; font-variant-numeric: tabular-nums; min-width:84px; }
+  button { font:inherit; border:1px solid var(--line); background:#fff; border-radius:8px; padding:6px 10px; cursor:pointer; }
+  button.primary { background:var(--accent); color:#fff; border-color:var(--accent); }
+  input[type=range] { width:100%; }
+  .kpis { display:grid; grid-template-columns:1fr 1fr; gap:8px; margin:12px 0; }
+  .kpi { border:1px solid var(--line); border-radius:10px; padding:8px 10px; }
+  .kpi span { display:block; color:var(--muted); font-size:12px; }
+  .kpi b { font-size:20px; font-variant-numeric: tabular-nums; }
+  h2 { font-size:13px; text-transform:uppercase; letter-spacing:.06em; color:var(--muted); margin:16px 0 6px; }
+  .row { display:flex; justify-content:space-between; padding:3px 0; border-bottom:1px dashed var(--line); font-variant-numeric: tabular-nums; }
+  label.chk { display:flex; gap:8px; align-items:flex-start; margin:6px 0; cursor:pointer; }
+  label.chk small { color:var(--muted); display:block; }
+  .legend { display:flex; gap:10px; flex-wrap:wrap; font-size:12px; color:var(--muted); }
+  .sw { display:inline-block; width:10px; height:10px; border-radius:3px; margin-right:4px; vertical-align:-1px; }
+  .hint { background:#eef4ff; border:1px solid #d6e4ff; border-radius:10px; padding:8px 10px; font-size:13px; margin-top:12px; }
+  .note { color:var(--muted); font-size:12px; margin-top:14px; }
+  .leaflet-popup-content { font-size:13px; }
+  .leaflet-popup-content b.big { font-size:18px; }
+  @media (max-width: 760px) {
+    #app { grid-template-columns: 1fr; grid-template-rows: auto 60vh; }
+    aside { border-right:0; border-bottom:1px solid var(--line); max-height:none; }
+  }
+</style>
+</head>
+<body>
+<div id="app">
+  <aside>
+    <h1>ParkSync Cluj</h1>
+    <p class="sub">Locuri libere în parcările publice din Cluj-Napoca. Inventar din OpenStreetMap, ocupare <b>simulată</b> pe o zi.</p>
+
+    <div class="clock">
+      <b id="clock">00:00</b>
+      <button id="play" class="primary">▶ Redă ziua</button>
+    </div>
+    <input id="slider" type="range" min="0" max="95" value="40" aria-label="Ora din zi">
+
+    <div class="kpis">
+      <div class="kpi"><span>Locuri libere</span><b id="kFree">–</b></div>
+      <div class="kpi"><span>Grad de ocupare</span><b id="kOcc">–</b></div>
+      <div class="kpi"><span>Parcări afișate</span><b id="kLots">–</b></div>
+      <div class="kpi"><span>Capacitate</span><b id="kCap">–</b></div>
+    </div>
+
+    <h2>Pe zone</h2>
+    <div id="zones"></div>
+
+    <h2>Sursa datelor</h2>
+    <label class="chk"><input type="checkbox" data-src="senzor" checked><span><b>Senzor pe loc</b><small>magnetometru per loc, timp real (centru, stradă)</small></span></label>
+    <label class="chk"><input type="checkbox" data-src="bariera" checked><span><b>Contor la barieră</b><small>parkinguri supraetajate / subterane, timp real</small></span></label>
+    <label class="chk"><input type="checkbox" data-src="satelit" checked><span><b>Imagine satelitară</b><small>parcări mari de suprafață; actualizat la fiecare trecere (95 min)</small></span></label>
+
+    <h2>Legendă</h2>
+    <div class="legend">
+      <span><i class="sw" style="background:var(--free)"></i>&gt; 30% liber</span>
+      <span><i class="sw" style="background:var(--mid)"></i>10–30%</span>
+      <span><i class="sw" style="background:var(--full)"></i>&lt; 10%</span>
+      <span><i class="sw" style="background:#9ca3af"></i>sursă dezactivată</span>
+    </div>
+
+    <div class="hint"><b>Găsește loc:</b> dă click oriunde pe hartă și ParkSync îți arată cea mai apropiată parcare cu cel puțin 5 locuri libere.</div>
+    <div id="nearest" class="note"></div>
+
+    <p class="note">Capacitate: tag OSM unde există, altfel estimată din suprafață (22 m²/loc, calibrat pe parcările din Cluj cu capacitate cunoscută). Ocuparea e o simulare bazată pe profiluri orare pe zonă, nu date reale. Date © OpenStreetMap contributors.</p>
+  </aside>
+  <div id="map"></div>
+</div>
+
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<script>
+const DATA = /*__DATA__*/null;
+const feats = DATA.lots.features;
+const N = feats.length;
+const SRC_LABEL = { senzor: "Senzor pe loc", bariera: "Contor la barieră", satelit: "Imagine satelitară" };
+const ZONE_LABEL = { centru: "Centru", rezidential: "Rezidențial", comercial: "Comercial", periferie: "Periferie" };
+const enabled = { senzor: true, bariera: true, satelit: true };
+let frame = 40, timer = null, nearestLine = null, clickMarker = null;
+
+const osm = L.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png",
+  { maxZoom: 19, attribution: "© OpenStreetMap contributors" });
+const sat = L.tileLayer("https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}",
+  { maxZoom: 19, attribution: "Imagini © Esri, Maxar, Earthstar Geographics" });
+const map = L.map("map", { layers: [osm], preferCanvas: true }).setView([46.7700, 23.5950], 13);
+L.control.layers({ "Hartă": osm, "Satelit": sat }, null, { position: "topright" }).addTo(map);
+
+function color(free, cap, src) {
+  if (!enabled[src]) return "#9ca3af";
+  const r = free / Math.max(cap, 1);
+  return r > 0.30 ? "#16a34a" : r >= 0.10 ? "#f59e0b" : "#dc2626";
+}
+const hhmm = m => String(Math.floor(m / 60)).padStart(2, "0") + ":" + String(m % 60).padStart(2, "0");
+function lastSatPass(min) {
+  if (min < DATA.sat_first_min) return null;
+  return DATA.sat_first_min + Math.floor((min - DATA.sat_first_min) / DATA.sat_pass_min) * DATA.sat_pass_min;
+}
+
+// poligoane pentru zoom mare, cercuri la centroid pentru zoom mic
+const shapes = [], dots = [];
+const polyLayer = L.layerGroup(), dotLayer = L.layerGroup();
+feats.forEach((f, i) => {
+  const p = f.properties;
+  if (f.geometry.type === "Polygon") {
+    const s = L.geoJSON(f, { style: { weight: 1, fillOpacity: .55 } });
+    s.on("click", () => openPopup(i, [p.lat, p.lon]));
+    shapes[i] = s; polyLayer.addLayer(s);
+  }
+  const d = L.circleMarker([p.lat, p.lon], { radius: Math.max(3, Math.min(14, Math.sqrt(p.cap) / 1.6)), weight: 1, fillOpacity: .8 });
+  d.on("click", () => openPopup(i, [p.lat, p.lon]));
+  dots[i] = d; dotLayer.addLayer(d);
+});
+function syncLayers() {
+  const z = map.getZoom();
+  if (z >= 16) { map.addLayer(polyLayer); map.removeLayer(dotLayer); }
+  else { map.addLayer(dotLayer); map.removeLayer(polyLayer); }
+}
+map.on("zoomend", syncLayers); syncLayers();
+
+function freeAt(i) { return feats[i].properties.cap - DATA.frames[frame][i]; }
+
+function popupHtml(i) {
+  const p = feats[i].properties, free = freeAt(i), min = frame * DATA.frame_min;
+  let upd = "acum (timp real)";
+  if (p.src === "satelit") { const t = lastSatPass(min); upd = t === null ? "încă nicio imagine azi" : "imagine de la " + hhmm(t); }
+  const capNote = { osm: "din OSM", estimat_arie: "estimată din suprafață", implicit: "valoare implicită", locuri_desenate: "locuri desenate în OSM" }[p.capsrc];
+  return `<b>${p.name || "Parcare fără nume"}</b><br>
+    <b class="big" style="color:${color(free, p.cap, p.src)}">${free}</b> locuri libere din ${p.cap}<br>
+    Capacitate ${capNote}<br>Zonă: ${ZONE_LABEL[p.zone]} · Tip: ${p.kind}${p.fee ? " · Taxă: " + p.fee : ""}<br>
+    Sursă: ${SRC_LABEL[p.src]} · ${upd}<br>
+    <a href="https://www.openstreetmap.org/${p.osm}" target="_blank" rel="noopener">vezi în OSM</a>`;
+}
+function openPopup(i, ll) { L.popup().setLatLng(ll).setContent(popupHtml(i)).openOn(map); }
+
+function render() {
+  const min = frame * DATA.frame_min;
+  document.getElementById("clock").textContent = hhmm(min);
+  document.getElementById("slider").value = frame;
+  let free = 0, cap = 0, lots = 0; const z = {};
+  for (let i = 0; i < N; i++) {
+    const p = feats[i].properties, f = freeAt(i), c = color(f, p.cap, p.src);
+    dots[i].setStyle({ color: c, fillColor: c });
+    if (shapes[i]) shapes[i].setStyle({ color: c, fillColor: c });
+    if (!enabled[p.src]) continue;
+    free += f; cap += p.cap; lots++;
+    z[p.zone] = z[p.zone] || [0, 0]; z[p.zone][0] += f; z[p.zone][1] += p.cap;
+  }
+  const nf = new Intl.NumberFormat("ro-RO");
+  document.getElementById("kFree").textContent = nf.format(free);
+  document.getElementById("kCap").textContent = nf.format(cap);
+  document.getElementById("kLots").textContent = nf.format(lots);
+  document.getElementById("kOcc").textContent = cap ? Math.round(100 * (1 - free / cap)) + "%" : "–";
+  document.getElementById("zones").innerHTML = Object.keys(ZONE_LABEL).filter(k => z[k]).map(k =>
+    `<div class="row"><span>${ZONE_LABEL[k]}</span><span>${nf.format(z[k][0])} libere · ${Math.round(100 * (1 - z[k][0] / z[k][1]))}% ocupat</span></div>`).join("");
+  if (clickMarker) findNearest(clickMarker.getLatLng());
+}
+
+function findNearest(ll) {
+  let best = -1, bd = Infinity;
+  for (let i = 0; i < N; i++) {
+    const p = feats[i].properties;
+    if (!enabled[p.src] || freeAt(i) < 5) continue;
+    const d = map.distance(ll, [p.lat, p.lon]);
+    if (d < bd) { bd = d; best = i; }
+  }
+  if (nearestLine) map.removeLayer(nearestLine);
+  const out = document.getElementById("nearest");
+  if (best < 0) { out.textContent = "Nicio parcare cu locuri libere găsită."; return; }
+  const p = feats[best].properties;
+  nearestLine = L.polyline([ll, [p.lat, p.lon]], { color: "#2563eb", dashArray: "6 6", weight: 3 }).addTo(map);
+  out.innerHTML = `Cea mai apropiată: <b>${p.name || "parcare fără nume"}</b> — ${freeAt(best)} libere, la ~${Math.round(bd)} m în linie dreaptă.`;
+  return best;
+}
+map.on("click", e => {
+  if (clickMarker) map.removeLayer(clickMarker);
+  clickMarker = L.circleMarker(e.latlng, { radius: 6, color: "#2563eb", fillOpacity: 1 }).addTo(map);
+  const b = findNearest(e.latlng);
+  if (b >= 0) openPopup(b, [feats[b].properties.lat, feats[b].properties.lon]);
+});
+
+document.getElementById("slider").addEventListener("input", e => { frame = +e.target.value; render(); });
+document.getElementById("play").addEventListener("click", e => {
+  if (timer) { clearInterval(timer); timer = null; e.target.textContent = "▶ Redă ziua"; return; }
+  e.target.textContent = "⏸ Pauză";
+  timer = setInterval(() => { frame = (frame + 1) % DATA.frames.length; render(); }, 350);
+});
+document.querySelectorAll("input[data-src]").forEach(cb => cb.addEventListener("change", () => { enabled[cb.dataset.src] = cb.checked; render(); }));
+render();
+</script>
+</body>
+</html>

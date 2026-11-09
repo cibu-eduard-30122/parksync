@@ -1,0 +1,21 @@
+{
+  "lots_total": 887,
+  "lots_public": 577,
+  "capacity_total": 44419,
+  "capacity_public": 32368,
+  "capacity_public_from_osm_tag": 4265,
+  "capacity_source_counts": {
+    "implicit": 82,
+    "osm": 98,
+    "estimat_arie": 702,
+    "locuri_desenate": 5
+  },
+  "public_capacity_by_zone": {
+    "rezidential": 21025,
+    "centru": 1920,
+    "comercial": 5267,
+    "periferie": 4156
+  },
+  "individual_spaces_drawn": 592,
+  "individual_spaces_inside_lots": 468
+}

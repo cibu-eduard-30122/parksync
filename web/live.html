@@ -1,0 +1,165 @@
+<!doctype html>
+<html lang="ro">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ParkSync Live</title>
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
+<style>
+  :root { --bg:#f6f7f9; --panel:#fff; --ink:#1d2330; --muted:#667085; --line:#e4e7ec; --accent:#2563eb; --ok:#16a34a; --bad:#dc2626; }
+  * { box-sizing:border-box; }
+  html, body { margin:0; height:100%; font:14px/1.4 system-ui, -apple-system, "Segoe UI", sans-serif; color:var(--ink); background:var(--bg); }
+  #app { display:grid; grid-template-columns:360px 1fr; height:100%; }
+  aside { background:var(--panel); border-right:1px solid var(--line); padding:16px; overflow:auto; }
+  #map { height:100%; }
+  h1 { font-size:20px; margin:0 0 2px; display:flex; align-items:center; gap:8px; }
+  .dot { width:10px; height:10px; border-radius:50%; background:#9ca3af; display:inline-block; }
+  .dot.on { background:var(--ok); box-shadow:0 0 0 4px #16a34a22; } .dot.off { background:var(--bad); }
+  .sub { color:var(--muted); margin:0 0 12px; font-size:13px; }
+  .clock b { font-size:28px; font-variant-numeric:tabular-nums; }
+  .clock span { color:var(--muted); margin-left:6px; }
+  .kpis { display:grid; grid-template-columns:1fr 1fr; gap:8px; margin:12px 0; }
+  .kpi { border:1px solid var(--line); border-radius:10px; padding:8px 10px; }
+  .kpi span { display:block; color:var(--muted); font-size:12px; }
+  .kpi b { font-size:19px; font-variant-numeric:tabular-nums; }
+  h2 { font-size:12px; text-transform:uppercase; letter-spacing:.06em; color:var(--muted); margin:16px 0 6px; }
+  .row { display:flex; justify-content:space-between; gap:10px; padding:3px 0; border-bottom:1px dashed var(--line); font-variant-numeric:tabular-nums; }
+  .row span:first-child { color:var(--muted); }
+  .bad { color:var(--bad); font-weight:600; }
+  .legend { display:flex; gap:10px; flex-wrap:wrap; font-size:12px; color:var(--muted); }
+  .sw { display:inline-block; width:10px; height:10px; border-radius:3px; margin-right:4px; vertical-align:-1px; }
+  .note { color:var(--muted); font-size:12px; margin-top:14px; }
+  @media (max-width:760px) { #app { grid-template-columns:1fr; grid-template-rows:auto 60vh; } aside { border-right:0; border-bottom:1px solid var(--line); } }
+</style>
+</head>
+<body>
+<div id="app">
+  <aside>
+    <h1><i id="conn" class="dot"></i> ParkSync Live</h1>
+    <p class="sub">Date în timp real prin senzori (UDP) → gateway → MQTT → backend. Ocupare simulată, rețea reală.</p>
+    <div class="clock"><b id="clock">--:--</b><span id="speed"></span></div>
+
+    <div class="kpis">
+      <div class="kpi"><span>Locuri libere (live)</span><b id="kFree">–</b></div>
+      <div class="kpi"><span>Parcări cu date live</span><b id="kLive">–</b></div>
+      <div class="kpi"><span>Latență p50 / p95</span><b id="kLat">–</b></div>
+      <div class="kpi"><span>Mesaje / s</span><b id="kRate">–</b></div>
+    </div>
+
+    <h2>Rețea</h2>
+    <div id="net"></div>
+    <h2>Gateway</h2>
+    <div id="gw"></div>
+    <h2>Senzori</h2>
+    <div id="fleet"></div>
+
+    <h2>Legendă</h2>
+    <div class="legend">
+      <span><i class="sw" style="background:#16a34a"></i>&gt; 30% liber</span>
+      <span><i class="sw" style="background:#f59e0b"></i>10–30%</span>
+      <span><i class="sw" style="background:#dc2626"></i>&lt; 10%</span>
+      <span><i class="sw" style="background:#cbd5e1"></i>fără date live</span>
+    </div>
+    <p class="note">Senzorii folosesc configurația aleasă de bucla de optimizare: eveniment + debounce 20 s + heartbeat 20 min + 3 retransmisii. Date hartă © OpenStreetMap contributors.</p>
+  </aside>
+  <div id="map"></div>
+</div>
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<script>
+const SRC = { senzor: "senzor pe loc", bariera: "contor la barieră", satelit: "imagine satelitară (CubeSat)" };
+const osm = L.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png", { maxZoom: 19, attribution: "© OpenStreetMap contributors" });
+const sat = L.tileLayer("https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}", { maxZoom: 19, attribution: "Imagini © Esri, Maxar, Earthstar Geographics" });
+const map = L.map("map", { layers: [osm], preferCanvas: true }).setView([46.7705, 23.5900], 15);
+L.control.layers({ "Hartă": osm, "Satelit": sat }).addTo(map);
+const nf = new Intl.NumberFormat("ro-RO");
+const lots = {}, marks = {};
+let metrics = null;
+
+function color(v) {
+  if (!v || !v.live) return "#cbd5e1";
+  const r = v.free / Math.max(v.cap, 1);
+  return r > 0.30 ? "#16a34a" : r >= 0.10 ? "#f59e0b" : "#dc2626";
+}
+const hhmm = s => { s = ((s % 86400) + 86400) % 86400; return String(Math.floor(s / 3600)).padStart(2, "0") + ":" + String(Math.floor(s % 3600 / 60)).padStart(2, "0"); };
+const row = (k, v, bad) => `<div class="row"><span>${k}</span><span class="${bad ? "bad" : ""}">${v}</span></div>`;
+
+function popup(id) {
+  const p = marks[id].props, v = lots[id];
+  const age = v && v.age_s != null ? `actualizat acum ${v.age_s < 60 ? Math.round(v.age_s) + " s" : Math.round(v.age_s / 60) + " min"} (real)` : "fără date";
+  const sim = v && v.sim_t != null ? ` · ora simulată ${hhmm(v.sim_t)}` : "";
+  return `<b>${p.name || "Parcare fără nume"}</b><br>` + (v && v.live
+    ? `<b style="font-size:18px;color:${color(v)}">${v.free}</b> libere din ${v.cap}<br>`
+    : `capacitate ${p.capacity} · <i>fără senzori live în demo</i><br>`) + `Sursă: ${SRC[p.src]}<br>${age}${sim}`;
+}
+
+function paint(id) {
+  const c = color(lots[id]);
+  marks[id].layer.setStyle({ color: c, fillColor: c });
+}
+
+function renderPanel() {
+  let free = 0, live = 0;
+  for (const v of Object.values(lots)) if (v.live) { free += v.free; live++; }
+  document.getElementById("kFree").textContent = nf.format(free);
+  document.getElementById("kLive").textContent = live + " / " + Object.keys(lots).length;
+  if (!metrics) return;
+  const m = metrics, L = m.latency_ms;
+  document.getElementById("clock").textContent = hhmm(m.sim_t);
+  document.getElementById("speed").textContent = `ora simulată · ×${m.speed}`;
+  document.getElementById("kLat").textContent = L.p50 == null ? "–" : `${L.p50} / ${L.p95} ms`;
+  document.getElementById("kRate").textContent = m.msgs_per_s.toFixed(1);
+  const b = m.backend;
+  document.getElementById("net").innerHTML =
+    row("Mesaje primite (backend)", nf.format(b.spot_msgs)) +
+    row("Schimbări de stare aplicate", nf.format(b.changes)) +
+    row("Duplicate eliminate în backend", nf.format(b.dup)) +
+    row("Latență p99 / max", L.p99 == null ? "–" : `${L.p99} / ${L.max} ms`) +
+    row("Senzori văzuți / înrolați", `${nf.format(m.sensors_seen)} / ${nf.format(m.sensors_registered)}`) +
+    row("Senzori tăcuți (> 2.5 × heartbeat)", nf.format(m.sensors_silent), m.sensors_silent > 0);
+  document.getElementById("gw").innerHTML = Object.entries(m.gateways).map(([g, s]) =>
+    row(g, s.status || "?", s.status !== "online") +
+    row("Recepționate / acceptate", `${nf.format(s.rx || 0)} / ${nf.format(s.accepted || 0)}`) +
+    row("Respinse CRC / MAC / ID necunoscut", `${s.bad_crc || 0} / ${s.bad_mac || 0} / ${s.unknown || 0}`, (s.bad_mac || 0) + (s.unknown || 0) > 0) +
+    row("Duplicate / replay", `${nf.format(s.duplicate || 0)} / ${s.replay || 0}`) +
+    row("Buffer (coalescing) acum / max", `${s.buffer || 0} / ${s.max_buffer || 0}`, (s.buffer || 0) > 100) +
+    row("Mesaje coalescate", nf.format(s.coalesced || 0)) +
+    row("Legătură MQTT", s.mqtt_up ? "sus" : "JOS", !s.mqtt_up)).join("") || row("gateway", "nicio informație", true);
+  const f = m.fleet || {};
+  document.getElementById("fleet").innerHTML = f.msgs ? (
+    row("Mesaje / încercări TX", `${nf.format(f.msgs)} / ${nf.format(f.attempts)}`) +
+    row("Confirmate (ACK)", (100 * f.ack_ratio).toFixed(2) + "%") +
+    row("Eșuate după 3 retransmisii", nf.format(f.failed), f.failed > 0) +
+    row("Pierdute pe radio (uplink / ACK)", `${nf.format(f.dropped_up)} / ${nf.format(f.dropped_ack)}`) +
+    row("Încercări TX / senzor / zi", f.attempts_per_sensor_day) +
+    // în primele ore simulate domină rafala de boot, iar extrapolarea pe zi ar subestima bateria
+    row("Baterie estimată", f.sim_h >= 3 ? f.battery_years_est + " ani" : "se stabilizează după ~3 h simulate")) : row("flotă", "fără date încă");
+}
+
+fetch("/api/geo").then(r => r.json()).then(geo => {
+  for (const f of geo.features) {
+    const p = f.properties;
+    const layer = f.geometry.type === "Polygon"
+      ? L.geoJSON(f, { style: { weight: 1, fillOpacity: .6, color: "#cbd5e1" } })
+      : L.circleMarker([p.lat, p.lon], { radius: 5, weight: 1, fillOpacity: .8, color: "#cbd5e1" });
+    layer.on("click", () => L.popup().setLatLng([p.lat, p.lon]).setContent(popup(p.id)).openOn(map));
+    layer.addTo(map);
+    marks[p.id] = { layer, props: p };
+  }
+  connect();
+});
+
+function connect() {
+  const ws = new WebSocket((location.protocol === "https:" ? "wss://" : "ws://") + location.host + "/ws");
+  const dot = document.getElementById("conn");
+  ws.onopen = () => dot.className = "dot on";
+  ws.onclose = () => { dot.className = "dot off"; setTimeout(connect, 2000); };
+  ws.onmessage = e => {
+    const d = JSON.parse(e.data);
+    for (const [id, v] of Object.entries(d.lots)) { lots[id] = v; if (marks[id]) paint(id); }
+    metrics = d.metrics;
+    renderPanel();
+  };
+}
+</script>
+</body>
+</html>
