@@ -68,6 +68,21 @@ class SimClock:
         return cls(a.epoch or time.time(), a.start_h, a.speed)
 
 
+# Senzori ULTRASONICI (cerința proiectului), două montaje, cu parametrii aleși de scripts/optimize_ultrasonic.py:
+#   sol   - în carosabil, orientat în sus, pe baterie (parcări pe marginea străzii): ping rar, confirmare rapidă
+#   stalp - pe stâlp / tavan deasupra locului, alimentat (rețea sau panou solar): ping des
+US_PROFILES = {
+    "sol":   {"ping_s": 60, "confirm_k": 3, "confirm_gap_s": 10, "power": "baterie",
+              "free_cm": None, "occ_cm": (15, 40)},          # liber: fără ecou; ocupat: șasiul mașinii
+    "stalp": {"ping_s": 10, "confirm_k": 3, "confirm_gap_s": 10, "power": "alimentat",
+              "free_cm": (245, 255), "occ_cm": (90, 150)},   # liber: asfaltul la ~2.5 m; ocupat: plafonul mașinii
+}
+
+
+def mount_of(lot: dict) -> str:
+    return "sol" if lot["kind"] in ("street_side", "lane") else "stalp"
+
+
 def build_registry(max_sensors: int = 4000) -> dict:
     """Înrolarea senzorilor: alege parcările de tip 'senzor' cele mai apropiate de centru până la
     max_sensors locuri și dă fiecărui loc un sensor_id unic. Gateway-ul acceptă doar ID-uri din registru."""
@@ -90,11 +105,12 @@ def build_registry(max_sensors: int = 4000) -> dict:
         if len(sensors) + p["capacity"] > max_sensors:
             continue
         for n in range(1, p["capacity"] + 1):
-            sensors.append({"sid": sid, "lot": p["id"], "n": n, "zone": p["zone"]})
+            sensors.append({"sid": sid, "lot": p["id"], "n": n, "zone": p["zone"], "mount": mount_of(p)})
             sid += 1
         live_lots.add(p["id"])
     reg = {"sensors": sensors,
-           "lots": {p["id"]: {"cap": p["capacity"], "src": p["src"], "zone": p["zone"],
+           "lots": {p["id"]: {"cap": p["capacity"], "src": p["src"], "zone": p["zone"], "mount": mount_of(p),
+                              "name": p["name"], "lat": p["lat"], "lon": p["lon"], "kind": p["kind"], "fee": p["fee"],
                               "live": p["id"] in live_lots or p["src"] != "senzor"} for p in lots}}
     REGISTRY.write_text(json.dumps(reg), encoding="utf-8")
     return reg

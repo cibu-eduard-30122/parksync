@@ -32,18 +32,20 @@ def frame(sid, key, seq, occ=True):
 def test_frame_roundtrip_and_size():
     k = fr.node_key(fr.DEMO_MASTER_KEY, 42)
     data = fr.Frame(42, 65535, True, 3300, 2**32 - 1, fr.T_HEARTBEAT, True).encode(k)
-    assert len(data) == fr.FRAME_LEN == 20
+    assert len(data) == fr.FRAME_LEN == 22
     f = fr.decode(data, k)
     assert (f.sensor_id, f.seq, f.occupied, f.low_battery, f.ftype) == (42, 65535, True, True, fr.T_HEARTBEAT)
     as_json = json.dumps({"sid": 42, "lot": "P0123", "n": 17, "occ": 1, "seq": 65535, "type": 2, "bat": 3300,
                           "low_bat": True, "ts": 4294967295})
     assert len(as_json) > 5 * len(data)          # argumentul pentru cadrul binar pe radio
+    us = fr.decode(fr.Frame(42, 1, False, 3600, 5, distance_cm=3, obstructed=True).encode(k), k)
+    assert us.distance_cm == 3 and us.obstructed and not us.occupied
 
 
 def test_crc_detects_every_single_bit_error():
     k = fr.node_key(fr.DEMO_MASTER_KEY, 7)
     data = fr.Frame(7, 1, False, 3600, 99).encode(k)
-    for i in range(14 * 8):
+    for i in range(fr.HDR_LEN * 8):
         bad = bytearray(data)
         bad[i // 8] ^= 1 << (i % 8)
         try:

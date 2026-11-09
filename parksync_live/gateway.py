@@ -54,7 +54,7 @@ class Gateway(asyncio.DatagramProtocol):
         key = self.keys.get(sid)
         if key is None:
             # ID necunoscut: verificăm totuși CRC ca să separăm zgomotul de nodurile neînrolate
-            self.st["unknown" if fr.crc16_ccitt(data[:14]) == int.from_bytes(data[14:16], "big") else "bad_crc"] += 1
+            self.st["unknown" if fr.crc_ok(data) else "bad_crc"] += 1
             return
         try:
             f = fr.decode(data, key)
@@ -70,7 +70,9 @@ class Gateway(asyncio.DatagramProtocol):
         self.st["accepted"] += 1
         s = self.sensors[sid]
         msg = {"sid": sid, "lot": s["lot"], "n": s["n"], "occ": int(f.occupied), "seq": f.seq, "type": f.ftype,
-               "bat": f.battery_mv, "low_bat": f.low_battery, "ts_s": f.ts_ms, "ts_gw": now_ms(), "gw": self.gw}
+               "bat": f.battery_mv, "low_bat": f.low_battery, "ts_s": f.ts_ms, "ts_gw": now_ms(), "gw": self.gw,
+               "dist": None if f.distance_cm == fr.NO_ECHO else f.distance_cm, "obstructed": f.obstructed,
+               "mount": s.get("mount")}
         if self.policy == "coalesce":
             if sid in self.buffer:
                 self.st["coalesced"] += 1

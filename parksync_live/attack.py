@@ -30,7 +30,7 @@ def run(gateway: str, n: int = 50) -> dict:
         sent["unknown"] += 1
         # 3) zgomot: cadru autentic cu un bit inversat
         good = bytearray(fr.Frame(sid, 1, True, 3600, now_ms()).encode(fr.node_key(fr.DEMO_MASTER_KEY, sid)))
-        good[rng.randint(0, 13)] ^= 1 << rng.randint(0, 7)
+        good[rng.randint(0, fr.HDR_LEN - 1)] ^= 1 << rng.randint(0, 7)
         sock.sendto(bytes(good), (host, int(port)))
         sent["corrupt"] += 1
         # 4) replay: un cadru autentic vechi (seq=1, deja văzut la boot) retrimis

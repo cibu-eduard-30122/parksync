@@ -38,6 +38,16 @@ E_BASE_J_PER_DAY = 1.5
 BATTERY_J = 3.6 * 3.6 * 3600 * 0.8
 MAX_BATTERY_YEARS = 10.0
 
+# Senzor ULTRASONIC (cerința proiectului: JSN-SR04T rezistent la apă / HC-SR04 + ESP32).
+# Spre deosebire de magnetometru (pasiv, se trezește la schimbarea câmpului), ultrasonicul e ACTIV:
+# trebuie să emită un ping periodic. Energie per ping ~15 mJ = trezire ESP32 din deep sleep
+# (~40 mA x 80 ms x 3.3 V ≈ 10 mJ) + modul ultrasonic la 5 V (~15-30 mA x ~60 ms ≈ 5 mJ).
+# Somn: ESP32 deep sleep ~10 µA x 3.3 V ≈ 2.9 J/zi. Erori de ecou (ipoteze, documentate):
+#   p_echo_noise - loc liber citit ca ocupat (ecou parazit: ploaie, frunze, interferență)
+#   p_echo_miss  - mașină necitită (ecou deviat de o suprafață înclinată, timeout)
+E_PING_J = 0.015
+E_BASE_US_J_PER_DAY = 2.9
+
 
 def occupancy_target(zone: str, t: float) -> float:
     """Interpolare liniară între orele profilului."""
@@ -58,9 +68,18 @@ class Config:
     buffer: int = 500
     buffer_policy: str = "fifo"  # 'fifo' (păstrează tot istoricul) | 'coalesce' (doar ultimul mesaj per senzor)
     uplink: str = "normal"       # 'normal' | 'outage' | 'cubesat'
+    sensor: str = "magnetic"     # 'magnetic' | 'ultrasonic'
+    ping_s: int = 10             # ultrasonic: intervalul dintre măsurători
+    confirm_k: int = 2           # ultrasonic: K citiri consecutive identice pentru a schimba starea
+    confirm_gap_s: int = 0       # ultrasonic: pauza dintre ping-urile de confirmare (0 = ping_s)
+    p_echo_noise: float = 0.01
+    p_echo_miss: float = 0.02
 
     def label(self) -> str:
-        m = f"periodic/{self.period_s}s" if self.mode == "periodic" else f"event/hb{self.heartbeat_s}s/db{self.debounce_s}s"
+        if self.sensor == "ultrasonic":
+            m = f"US/ping{self.ping_s}s/k{self.confirm_k}/gap{self.confirm_gap_s or self.ping_s}s/hb{self.heartbeat_s}s"
+        else:
+            m = f"periodic/{self.period_s}s" if self.mode == "periodic" else f"event/hb{self.heartbeat_s}s/db{self.debounce_s}s"
         b = "coalesce" if self.buffer_policy == "coalesce" else f"B{self.buffer}"
         return f"{m} R{self.retries} {b} loss{self.p_loss:.0%} {self.uplink}"
 
@@ -140,6 +159,58 @@ def debounce(segs, D):
     return det
 
 
+def ultrasonic_detect(segs, ping_s, k, p_noise, p_miss, rng, gap_s=None):
+    """Detecția ultrasonică: măsurători discrete la fiecare ping_s secunde, fiecare cu erori de ecou;
+    starea se schimbă doar după K citiri consecutive care o contrazic pe cea curentă.
+    gap_s ("confirmare rapidă"): după o citire care contrazice starea, următorul ping vine după gap_s
+    în loc de ping_s -> perioadă de bază lungă (baterie) dar confirmare rapidă și strictă (anti-fantome).
+    Întoarce (timeline detectat, număr de ping-uri)."""
+    # Implementare vectorizată (numpy): ping-urile regulate sunt pe un orar fix (RTC); ping-urile de
+    # confirmare sunt inserate suplimentar. Bucla Python rulează doar peste citirile care contrazic starea
+    # curentă (rare), nu peste toate cele ~8640 de ping-uri/zi -> ~100x mai rapid, necesar pentru 4000 de noduri.
+    import numpy as np
+    g = np.random.default_rng(rng.getrandbits(32))
+    st_t = np.array([x[0] for x in segs])
+    st_s = np.array([x[1] for x in segs], dtype=np.int8)
+
+    def read(times):
+        raw = st_s[np.maximum(np.searchsorted(st_t, times, side="right") - 1, 0)]
+        u = g.random(len(times))
+        return np.where(raw == 1, (u >= p_miss).astype(np.int8), (u < p_noise).astype(np.int8))
+
+    grid = np.arange(rng.uniform(0, ping_s), DAY, ping_s)
+    r = read(grid)
+    extra_mode = bool(gap_s) and gap_s < ping_s
+    cur, i, extra = int(segs[0][1]), 0, 0
+    det = [(0.0, cur)]
+    n = len(grid)
+    pos = (np.flatnonzero(r == 0), np.flatnonzero(r == 1))   # unde citirea ar contrazice starea 1, respectiv 0
+    while i < n:
+        cand = pos[1 - cur]
+        j = int(np.searchsorted(cand, i))
+        if j >= len(cand):
+            break
+        i = int(cand[j])
+        t0 = float(grid[i])
+        if extra_mode:
+            conf_t = t0 + gap_s * np.arange(1, k)
+            conf_t = conf_t[conf_t < DAY]
+            extra += len(conf_t)
+            ok = len(conf_t) == k - 1 and bool(np.all(read(conf_t) != cur))
+            t_conf = float(conf_t[-1]) if len(conf_t) else t0
+            nxt = int(np.searchsorted(grid, t_conf, side="right"))
+        else:
+            seg = r[i:i + k]
+            ok = len(seg) == k and bool(np.all(seg != cur))
+            t_conf = float(grid[min(i + k - 1, n - 1)])
+            nxt = i + (k if ok else 1)
+        if ok:
+            cur ^= 1
+            det.append((t_conf, cur))
+        i = max(nxt, i + 1)
+    return det, n + extra
+
+
 # ---------- 3-6. Rețea ----------
 
 @dataclass
@@ -155,13 +226,20 @@ class SpotResult:
     duplicates: int = 0
     false_switches: int = 0      # harta comută într-o stare care NU e cea reală (ocupări fantomă)
     coalesced: int = 0           # mesaje înlocuite în buffer de unul mai nou al aceluiași senzor
+    pings: int = 0               # ultrasonic: măsurători pe zi
 
 
 def simulate_spot(zone: str, cfg: Config, seed: int) -> SpotResult:
     rng_world = random.Random(seed)                # aceeași lume pentru toate configurațiile
     rng_net = random.Random(seed * 7919 + 1)
     tl = true_timeline(zone, rng_world)
-    det = debounce(raw_sensor(tl, zone, rng_world), cfg.debounce_s)
+    segs = raw_sensor(tl, zone, rng_world)
+    pings = 0
+    if cfg.sensor == "ultrasonic":
+        det, pings = ultrasonic_detect(segs, cfg.ping_s, cfg.confirm_k, cfg.p_echo_noise, cfg.p_echo_miss,
+                                       random.Random(seed * 31 + 7), cfg.confirm_gap_s or None)
+    else:
+        det = debounce(segs, cfg.debounce_s)
 
     # momentele de transmisie ale senzorului
     sends = []
@@ -188,7 +266,7 @@ def simulate_spot(zone: str, cfg: Config, seed: int) -> SpotResult:
 
     windows = uplink_windows(cfg.uplink)
     arrivals = []                                   # (moment la gateway, seq, stare)
-    res = SpotResult(accuracy=0.0)
+    res = SpotResult(accuracy=0.0, pings=pings)
     for seq, t in enumerate(sends, 1):
         s = state_at(det, t)
         res.msgs += 1
@@ -268,7 +346,12 @@ def run(cfg: Config, spots_per_zone: int = 40, zones=("centru", "rezidential", "
     lat = sorted(x for r in rs for x in r.latencies)
     n = len(rs)
     attempts = sum(r.attempts for r in rs) / n
-    e_day = attempts * E_TX_J + E_BASE_J_PER_DAY
+    if cfg.sensor == "ultrasonic":
+        pings = sum(r.pings for r in rs) / n
+        e_day = attempts * E_TX_J + pings * E_PING_J + E_BASE_US_J_PER_DAY
+    else:
+        pings = 0
+        e_day = attempts * E_TX_J + E_BASE_J_PER_DAY
     q = lambda p: lat[min(len(lat) - 1, int(p * len(lat)))] if lat else math.nan
     return {
         **asdict(cfg), "label": cfg.label(),
@@ -284,4 +367,6 @@ def run(cfg: Config, spots_per_zone: int = 40, zones=("centru", "rezidential", "
         "uplink_msgs_per_day": sum(r.delivered + r.duplicates for r in rs) / n,
         # plafon 10 ani: auto-descărcarea și durata de viață a bateriei Li-SOCl2 domină peste acest prag
         "battery_years": min(BATTERY_J / e_day / 365, MAX_BATTERY_YEARS),
+        "energy_j_per_day": e_day, "pings_per_day": pings,
+        "energy_sensing_pct": 100 * pings * E_PING_J / e_day if cfg.sensor == "ultrasonic" else None,
     }

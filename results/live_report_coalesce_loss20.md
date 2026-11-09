@@ -7,24 +7,24 @@ Acuratețe = fracțiunea senzorilor pentru care backend-ul arată aceeași stare
 
 | Fază | Acuratețe hartă | Latență p50 (ms) | p95 (ms) | max (ms) | Mesaje/s | Senzori tăcuți | Gateway | Buffer max | Procese oprite |
 |---|---|---|---|---|---|---|---|---|---|
-| 1 normal | 99.90% | 3 | 313 | 1974 | 227 | 0 | online | 18 | – |
-| 2 atac radio | 99.85% | 3 | 314 | 1899 | 223 | 0 | online | 18 | – |
-| 3a broker căzut (15 s) | 91.70% | – | – | – | 0 | 1 | online | 18 | broker |
-| 3 după pana de broker (20 s) | 99.98% | 254 | 8250 | 10334 | 232 | 0 | online | 3992 | – |
-| 3b revenire completă | 99.92% | 3 | 314 | 1912 | 219 | 0 | online | 3992 | – |
-| 4 gateway căzut (10 s) | 94.38% | 3 | 315 | 1912 | 0 | 0 | offline | 3992 | gateway |
-| 4b după repornire gateway (10 s) | 96.75% | 3 | 1853 | 1939 | 239 | 4 | online | 20 | – |
-| 4c după un heartbeat (25 s) | 99.90% | 3 | 313 | 1917 | 224 | 3 | online | 20 | – |
+| 1 normal | 99.77% | 3 | 314 | 1933 | 229 | 0 | online | 13 | – |
+| 2 atac radio | 99.82% | 3 | 316 | 1921 | 203 | 0 | online | 13 | – |
+| 3a broker căzut (15 s) | 91.67% | – | – | – | 0 | 1 | online | 13 | broker |
+| 3 după pana de broker (20 s) | 99.92% | 255 | 8449 | 10207 | 221 | 0 | online | 3994 | – |
+| 3b revenire completă | 99.95% | 3 | 313 | 1950 | 210 | 0 | online | 3994 | – |
+| 4 gateway căzut (10 s) | 94.29% | 3 | 313 | 1950 | 0 | 0 | offline | 3994 | gateway |
+| 4b după repornire gateway (10 s) | 96.57% | 3 | 1858 | 1936 | 242 | 1 | online | 9 | – |
+| 4c după un heartbeat (25 s) | 99.87% | 3 | 314 | 1930 | 219 | 1 | online | 10 | – |
 
 ## Atac pe canalul radio
 Trimise: {'forged': 50, 'unknown': 50, 'corrupt': 50, 'replay': 50}.
 Respinse de gateway: MAC invalid 50, ID neînrolat 50, CRC 50; replay detectat 71.
 
 ## Flota de senzori (total)
-Mesaje 37515, încercări TX 64000, confirmate 92.44%, eșuate după 3 retransmisii 2832,
-pierdute pe radio uplink/ACK 12795/8725, încercări/senzor/zi 148.4
--> baterie estimată 6.3 ani.
+Mesaje 38723, încercări TX 65665, confirmate 92.40%, eșuate după 3 retransmisii 2940,
+pierdute pe radio uplink/ACK 13002/8996, încercări/senzor/zi 147.5
+-> baterie estimată 2.5 ani.
 
 ## Gateway (total)
-Recepționate 6932, acceptate 5663, duplicate 1249, coalescate 0,
-publicate 5663, reconectări MQTT 0.
+Recepționate 6960, acceptate 5678, duplicate 1271, coalescate 0,
+publicate 5678, reconectări MQTT 0.

@@ -29,6 +29,15 @@
   .legend { display:flex; gap:10px; flex-wrap:wrap; font-size:12px; color:var(--muted); }
   .sw { display:inline-block; width:10px; height:10px; border-radius:3px; margin-right:4px; vertical-align:-1px; }
   .note { color:var(--muted); font-size:12px; margin-top:14px; }
+  .alert { display:flex; gap:8px; align-items:flex-start; padding:6px 8px; border-radius:8px; margin:4px 0; cursor:pointer; font-size:13px; border:1px solid var(--line); }
+  .alert:hover { background:#f8fafc; }
+  .sev { flex:none; font-size:11px; font-weight:600; border-radius:6px; padding:1px 6px; margin-top:1px; }
+  .sev.mare { background:#fee2e2; color:#991b1b; } .sev.mediu { background:#fef3c7; color:#92400e; } .sev.mic { background:#e0f2fe; color:#075985; }
+  .grid { display:grid; grid-template-columns:repeat(auto-fill, minmax(14px, 1fr)); gap:3px; margin:8px 0 4px; max-width:300px; }
+  .cell { height:14px; border-radius:3px; }
+  .cell.liber { background:#16a34a; } .cell.ocupat { background:#dc2626; } .cell.defect { background:#111827; } .cell.necunoscut { background:#cbd5e1; }
+  .spark { display:flex; align-items:flex-end; gap:1px; height:40px; margin-top:6px; }
+  .spark i { flex:1; background:#93c5fd; border-radius:1px 1px 0 0; }
   @media (max-width:760px) { #app { grid-template-columns:1fr; grid-template-rows:auto 60vh; } aside { border-right:0; border-bottom:1px solid var(--line); } }
 </style>
 </head>
@@ -46,6 +55,9 @@
       <div class="kpi"><span>Mesaje / s</span><b id="kRate">–</b></div>
     </div>
 
+    <h2>Alerte <span id="alertCount"></span></h2>
+    <div id="alerts"></div>
+
     <h2>Rețea</h2>
     <div id="net"></div>
     <h2>Gateway</h2>
@@ -60,7 +72,7 @@
       <span><i class="sw" style="background:#dc2626"></i>&lt; 10%</span>
       <span><i class="sw" style="background:#cbd5e1"></i>fără date live</span>
     </div>
-    <p class="note">Senzorii folosesc configurația aleasă de bucla de optimizare: eveniment + debounce 20 s + heartbeat 20 min + 3 retransmisii. Date hartă © OpenStreetMap contributors.</p>
+    <p class="note">Senzori ultrasonici, configurația aleasă de bucla de optimizare: <b>pe stâlp</b> (alimentați) ping 10 s, <b>în carosabil</b> (baterie) ping 60 s; ambele cu 3 citiri de confirmare la 10 s, heartbeat 20 min, 3 retransmisii. Click pe o parcare pentru locurile individuale. Date hartă © OpenStreetMap contributors.</p>
   </aside>
   <div id="map"></div>
 </div>
@@ -83,14 +95,52 @@ function color(v) {
 const hhmm = s => { s = ((s % 86400) + 86400) % 86400; return String(Math.floor(s / 3600)).padStart(2, "0") + ":" + String(Math.floor(s % 3600 / 60)).padStart(2, "0"); };
 const row = (k, v, bad) => `<div class="row"><span>${k}</span><span class="${bad ? "bad" : ""}">${v}</span></div>`;
 
+const MOUNT = { stalp: "ultrasonic pe stâlp/tavan (alimentat)", sol: "ultrasonic în carosabil (baterie)" };
 function popup(id) {
   const p = marks[id].props, v = lots[id];
   const age = v && v.age_s != null ? `actualizat acum ${v.age_s < 60 ? Math.round(v.age_s) + " s" : Math.round(v.age_s / 60) + " min"} (real)` : "fără date";
   const sim = v && v.sim_t != null ? ` · ora simulată ${hhmm(v.sim_t)}` : "";
+  const src = p.src === "senzor" ? MOUNT[p.mount] : SRC[p.src];
   return `<b>${p.name || "Parcare fără nume"}</b><br>` + (v && v.live
-    ? `<b style="font-size:18px;color:${color(v)}">${v.free}</b> libere din ${v.cap}<br>`
-    : `capacitate ${p.capacity} · <i>fără senzori live în demo</i><br>`) + `Sursă: ${SRC[p.src]}<br>${age}${sim}`;
+    ? `<b style="font-size:18px;color:${color(v)}">${v.free}</b> libere din ${v.cap}${v.defect ? ` · <b>${v.defect} senzor(i) defect</b>` : ""}<br>`
+    : `capacitate ${p.capacity} · <i>fără senzori live în demo</i><br>`) + `Sursă: ${src}<br>${age}${sim}<div id="detail-${id}"></div>`;
 }
+
+async function openLot(id) {
+  const p = marks[id].props;
+  L.popup({ maxWidth: 340 }).setLatLng([p.lat, p.lon]).setContent(popup(id)).openOn(map);
+  try {
+    const d = await (await fetch("/api/lots/" + id)).json();
+    const el = document.getElementById("detail-" + id);
+    if (!el) return;
+    let html = "";
+    if (d.spots.length) {
+      const c = s => d.spots.filter(x => x.state === s).length;
+      html += `<div class="grid">${d.spots.map(s => `<div class="cell ${s.state}" title="loc ${s.n}: ${s.state}${s.dist_cm != null ? " · " + s.dist_cm + " cm" : ""}${s.bat_mv ? " · " + s.bat_mv + " mV" : ""}"></div>`).join("")}</div>`;
+      html += `<small>liber ${c("liber")} · ocupat ${c("ocupat")} · defect ${c("defect")} · necunoscut ${c("necunoscut")}</small>`;
+    }
+    if (d.history.length > 1) {
+      html += `<div class="spark" title="locuri libere, la 15 min simulate">${d.history.map(h => `<i style="height:${Math.max(2, 100 * h.free / h.cap)}%" title="${hhmm(h.sim_t)}: ${h.free} libere"></i>`).join("")}</div><small>locuri libere azi (la 15 min simulate)</small>`;
+    }
+    el.innerHTML = html;
+  } catch (e) { /* popup-ul de bază rămâne */ }
+}
+
+async function refreshAlerts() {
+  try {
+    const a = await (await fetch("/api/alerts")).json();
+    document.getElementById("alertCount").textContent = a.length ? `(${a.length})` : "";
+    document.getElementById("alerts").innerHTML = a.length ? a.slice(0, 8).map(x =>
+      `<div class="alert" data-lot="${x.lot || ""}"><span class="sev ${x.severity}">${x.severity}</span><span>${x.text}${x.lot ? `<br><small>${x.lot_name || x.lot} · loc ${x.n} · senzor ${x.sid}</small>` : ""}</span></div>`).join("")
+      + (a.length > 8 ? `<small>+${a.length - 8} alte alerte</small>` : "")
+      : `<div class="row"><span>Nicio alertă</span><span>✓</span></div>`;
+    document.querySelectorAll(".alert[data-lot]").forEach(el => el.onclick = () => {
+      const id = el.dataset.lot; if (!marks[id]) return;
+      map.setView([marks[id].props.lat, marks[id].props.lon], 18); openLot(id);
+    });
+  } catch (e) {}
+}
+setInterval(refreshAlerts, 5000); refreshAlerts();
 
 function paint(id) {
   const c = color(lots[id]);
@@ -130,9 +180,12 @@ function renderPanel() {
     row("Confirmate (ACK)", (100 * f.ack_ratio).toFixed(2) + "%") +
     row("Eșuate după 3 retransmisii", nf.format(f.failed), f.failed > 0) +
     row("Pierdute pe radio (uplink / ACK)", `${nf.format(f.dropped_up)} / ${nf.format(f.dropped_ack)}`) +
-    row("Încercări TX / senzor / zi", f.attempts_per_sensor_day) +
-    // în primele ore simulate domină rafala de boot, iar extrapolarea pe zi ar subestima bateria
-    row("Baterie estimată", f.sim_h >= 3 ? f.battery_years_est + " ani" : "se stabilizează după ~3 h simulate")) : row("flotă", "fără date încă");
+    row("Senzori obturați (zăpadă/murdărie)", nf.format(f.obstructed || 0), (f.obstructed || 0) > 0) +
+    ["stalp", "sol"].filter(k => f[k]).map(k =>
+      row(k === "stalp" ? `Pe stâlp (${nf.format(f[k].sensors)})` : `În carosabil (${nf.format(f[k].sensors)})`,
+          `${nf.format(f[k].pings_per_day)} ping/zi · ${f[k].energy_j_per_day} J/zi`) +
+      (k === "sol" ? row("Baterie estimată (carosabil)", f.sim_h >= 3 ? f[k].battery_years_est + " ani" : "se stabilizează după ~3 h simulate") : "")
+    ).join("")) : row("flotă", "fără date încă");
 }
 
 fetch("/api/geo").then(r => r.json()).then(geo => {
@@ -141,7 +194,7 @@ fetch("/api/geo").then(r => r.json()).then(geo => {
     const layer = f.geometry.type === "Polygon"
       ? L.geoJSON(f, { style: { weight: 1, fillOpacity: .6, color: "#cbd5e1" } })
       : L.circleMarker([p.lat, p.lon], { radius: 5, weight: 1, fillOpacity: .8, color: "#cbd5e1" });
-    layer.on("click", () => L.popup().setLatLng([p.lat, p.lon]).setContent(popup(p.id)).openOn(map));
+    layer.on("click", () => openLot(p.id));
     layer.addTo(map);
     marks[p.id] = { layer, props: p };
   }

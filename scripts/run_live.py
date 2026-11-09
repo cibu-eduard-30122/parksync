@@ -53,6 +53,18 @@ def port_busy(port, udp=False):
         s.close()
 
 
+def lan_ip():
+    import socket
+    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    try:
+        s.connect(("10.255.255.255", 1))          # nu trimite nimic; doar alege interfața de ieșire
+        return s.getsockname()[0]
+    except OSError:
+        return "127.0.0.1"
+    finally:
+        s.close()
+
+
 def get(url, method="GET"):
     req = urllib.request.Request(url, method=method)
     return json.load(urllib.request.urlopen(req, timeout=5))
@@ -83,8 +95,9 @@ def accuracy(api):
         time.sleep(0.05)
     spots = get(api + "/api/spots")
     st = truth["state"]
-    match = sum(1 for sid, s in st.items() if spots.get(sid) == s)
-    return match / len(st), time.time() - truth["real_t"]
+    valid = {sid: s for sid, s in st.items() if s is not None}      # senzorii obturați nu au „adevăr” măsurabil
+    match = sum(1 for sid, s in valid.items() if spots.get(sid) == s)
+    return match / max(1, len(valid)), time.time() - truth["real_t"]
 
 
 def snapshot(api, label):
@@ -106,6 +119,7 @@ def main():
     ap.add_argument("--max-sensors", type=int, default=4000)
     ap.add_argument("--policy", choices=["coalesce", "fifo"], default="coalesce")
     ap.add_argument("--port", type=int, default=8080)
+    ap.add_argument("--lan", action="store_true", help="backend pe 0.0.0.0, pentru aplicația de pe telefon")
     ap.add_argument("--experiment", action="store_true")
     a = ap.parse_args()
 
@@ -121,7 +135,8 @@ def main():
     epoch = time.time() + 2
     clk = ["--epoch", str(epoch), "--start-h", str(a.start_h), "--speed", str(a.speed)]
     broker = Proc("broker", ["parksync_live.broker", "--port", "1883"])
-    backend = Proc("backend", ["parksync_live.backend", "--port", str(a.port), *clk])
+    backend = Proc("backend", ["parksync_live.backend", "--port", str(a.port), *clk,
+                               *(["--host", "0.0.0.0"] if a.lan else [])])
     gateway = Proc("gateway", ["parksync_live.gateway", "--policy", a.policy])
     feeds = Proc("feeds", ["parksync_live.feeds", *clk])
     sensors = Proc("sensors", ["parksync_live.sensors", "--loss", str(a.loss), *clk])
@@ -134,6 +149,8 @@ def main():
             p.start()
         wait_http(api + "/api/metrics")
         print(f"ParkSync live: {api}  (loguri în logs/, Ctrl+C pentru oprire)")
+        if a.lan:
+            print(f"Pentru telefon (aceeași rețea Wi-Fi): http://{lan_ip()}:{a.port}  -> pune adresa în Setări în aplicație")
         if not a.experiment:
             while all(p.p.poll() is None for p in procs):
                 time.sleep(1)
