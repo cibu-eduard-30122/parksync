@@ -1,0 +1,20 @@
+{
+  "_info": "Calendarul folosit de recomandarea de preț. Locațiile sunt reale (coordonate aproximative). Evenimentele marcate \"exemplu\" sunt date de test pentru demo, nu un program real; în producție ar veni dintr-un feed (site-urile sălilor, bilete). Sărbătorile legale sunt cele din Codul muncii.",
+  "venues": {
+    "bt_arena": {"name": "BT Arena", "lat": 46.7672, "lon": 23.5698},
+    "cluj_arena": {"name": "Cluj Arena", "lat": 46.7685, "lon": 23.5722},
+    "opera": {"name": "Teatrul Național și Opera", "lat": 46.7701, "lon": 23.5975},
+    "unirii": {"name": "Piața Unirii", "lat": 46.7694, "lon": 23.5899},
+    "expo": {"name": "Expo Transilvania", "lat": 46.7820, "lon": 23.6270}
+  },
+  "events": [
+    {"venue": "unirii", "name": "Târgul de Crăciun", "start": "2026-11-20T10:00", "end": "2027-01-04T22:00", "daily": [16, 22], "boost": 0.5, "exemplu": true},
+    {"venue": "bt_arena", "name": "Concert la BT Arena", "start": "2026-12-05T18:00", "end": "2026-12-05T23:30", "boost": 1.0, "exemplu": true},
+    {"venue": "cluj_arena", "name": "Meci de fotbal", "start": "2026-11-29T17:00", "end": "2026-11-29T21:00", "boost": 1.0, "exemplu": true},
+    {"venue": "opera", "name": "Spectacol la Operă", "start": "2026-12-12T18:00", "end": "2026-12-12T22:00", "boost": 0.6, "exemplu": true},
+    {"venue": "expo", "name": "Târg la Expo Transilvania", "start": "2026-12-18T09:00", "end": "2026-12-20T19:00", "daily": [9, 19], "boost": 0.8, "exemplu": true}
+  ],
+  "holidays": ["2026-11-30", "2026-12-01", "2026-12-25", "2026-12-26", "2027-01-01", "2027-01-02", "2027-01-06",
+               "2027-01-07", "2027-01-24", "2027-04-30", "2027-05-01", "2027-05-02", "2027-05-03", "2027-06-01",
+               "2027-06-20", "2027-06-21", "2027-08-15", "2027-11-30", "2027-12-01", "2027-12-25", "2027-12-26"]
+}

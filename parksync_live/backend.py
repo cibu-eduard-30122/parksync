@@ -32,6 +32,7 @@ from fastapi.responses import FileResponse, JSONResponse
 from .common import DATA, ROOT, T_ENROLL, SimClock, age_ms, load_registry
 from .frame import seq_newer
 from .market import Market, MarketError
+from .payments import PaymentError
 from .market_api import build_router, hood_of, market_error_handler, seed_demo
 from .mqtt_client import MQTTClient
 from .sensors import HEARTBEAT_S
@@ -313,6 +314,7 @@ def create_app(clock: SimClock, mqtt_addr: str, demo: bool = True, market_db=Non
     app.state.parksync = state
     app.state.market = market
     app.add_exception_handler(MarketError, market_error_handler)
+    app.add_exception_handler(PaymentError, market_error_handler)
     app.include_router(build_router(market, state, demo))
     geo = json.loads((DATA / "parking_lots.geojson").read_text(encoding="utf-8"))
     geo["features"] = [f for f in geo["features"] if f["properties"]["id"] in state.reg_lots]

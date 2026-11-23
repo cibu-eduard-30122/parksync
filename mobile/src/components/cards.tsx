@@ -3,13 +3,13 @@ import { Ionicons } from '@expo/vector-icons';
 import { StyleSheet, Text, View } from 'react-native';
 
 import type { Booking, HostCard, MatchOption } from '@/lib/api';
-import { credits, duration, interval, KIND_LABEL } from '@/lib/format';
+import { lei, duration, interval, KIND_LABEL } from '@/lib/format';
 import { c, font, lift, r, sp } from '@/lib/theme';
 
 import { Avatar, Press, T, Tag, type Tone } from './ui';
 
 export function priceText(o: MatchOption): string {
-  return o.price_total === 0 ? 'gratuit' : `${o.price_estimated ? '~' : ''}${credits(o.price_total)}`;
+  return o.price_total === 0 ? 'gratuit' : `${o.price_estimated ? '~' : ''}${lei(o.price_total)}`;
 }
 
 /** Cele două cifre după care alegi: cât mergi pe jos și cât costă. Aliniate la dreapta, ca într-un tabel de plecări. */
@@ -77,6 +77,7 @@ const STATUS: Record<string, { label: string; tone: Tone }> = {
   cancelled: { label: 'Anulată', tone: 'muted' },
   cancelled_host: { label: 'Anulată de gazdă', tone: 'warn' },
   no_show: { label: 'Neprezentare', tone: 'bad' },
+  skipped: { label: 'Zi nefolosită', tone: 'muted' },
 };
 
 export function statusOf(b: Booking): { label: string; tone: Tone } {
@@ -87,7 +88,9 @@ export function statusOf(b: Booking): { label: string; tone: Tone } {
 
 export function BookingRow({ b, onPress }: { b: Booking; onPress: () => void }) {
   const st = statusOf(b);
-  const amount = b.price + b.late_fee;
+  // șoferul vede cât plătește (cu taxa); gazda vede cât primește (după comision)
+  const amount = b.role === 'host' ? b.payout : b.total + b.late_fee;
+  const sub = b.pay_method === 'abonament';
   return (
     <Press onPress={onPress} label={b.spot.title} scaleTo={0.99} style={s.row}>
       <View style={{ flex: 1, gap: 3 }}>
@@ -98,11 +101,12 @@ export function BookingRow({ b, onPress }: { b: Booking; onPress: () => void }) 
         </T>
         <View style={s.tags}>
           <Tag label={st.label} tone={st.tone} />
+          {sub ? <Tag label="Abonament" tone="brand" icon="repeat" /> : null}
           {b.can_review ? <Tag label="Lasă o notă" tone="time" icon="star" /> : null}
         </View>
       </View>
       <View style={{ alignItems: 'flex-end', gap: 6 }}>
-        <Text style={s.figure}>{b.role === 'host' ? '+' : ''}{credits(amount)}</Text>
+        <Text style={s.figure}>{sub && b.role === 'driver' ? '' : `${b.role === 'host' ? '+' : ''}${lei(amount)}`}</Text>
         <Ionicons name="chevron-forward" size={16} color={c.faint} />
       </View>
     </Press>

@@ -1,7 +1,7 @@
 // Explorează: harta orașului cu parcări publice (număr de locuri libere) și locuri private (preț),
 // plus recomandările calculate pentru poziția ta de acum.
 import { Ionicons } from '@expo/vector-icons';
-import { useRouter } from 'expo-router';
+import { Redirect, useRouter } from 'expo-router';
 import { useMemo, useRef, useState } from 'react';
 import { ScrollView, StyleSheet, Text, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
@@ -10,7 +10,7 @@ import { OptionCard } from '@/components/cards';
 import { MapCanvas, type MapHandle, type Pin } from '@/components/MapCanvas';
 import { Chip, IconButton, Press, Rise, T, useLoad, useNow } from '@/components/ui';
 import { api, type Booking, type MatchOption } from '@/lib/api';
-import { hhmm } from '@/lib/format';
+import { hhmm, shortLei } from '@/lib/format';
 import { useParkSync } from '@/lib/store';
 import { availabilityColor, c, font, lift, r, sp } from '@/lib/theme';
 
@@ -19,7 +19,7 @@ type Filter = 'toate' | 'private' | 'publice';
 export default function ExploreScreen() {
   const router = useRouter();
   const map = useRef<MapHandle>(null);
-  const { lots, pins, summary, conn, error, reload, position, locationGranted, refreshLocation, baseUrl, token, user, ready } = useParkSync();
+  const { lots, pins, summary, conn, error, reload, position, locationGranted, refreshLocation, baseUrl, token, user, ready, mode } = useParkSync();
   const [filter, setFilter] = useState<Filter>('toate');
   const now = useNow(30000);
 
@@ -43,7 +43,7 @@ export default function ExploreScreen() {
       }
     }
     if (filter !== 'publice') {
-      for (const p of pins) out.push({ id: `S:${p.id}`, lat: p.lat, lon: p.lon, label: `${p.price % 1 ? p.price.toFixed(1).replace('.', ',') : p.price} cr`, tone: 'private' });
+      for (const p of pins) out.push({ id: `S:${p.id}`, lat: p.lat, lon: p.lon, label: `${shortLei(p.price)} lei`, tone: 'private' });
     }
     return out;
   }, [lots, pins, filter]);
@@ -64,6 +64,7 @@ export default function ExploreScreen() {
     ? `${summary.free.toLocaleString('ro-RO')} locuri publice libere, ${pins.length} private`
     : conn === 'offline' ? (error ?? 'Fără conexiune la server') : 'Se conectează…';
 
+  if (mode === 'host') return <Redirect href="/host" />;
   return (
     <View style={{ flex: 1, backgroundColor: c.bg }}>
       <MapCanvas ref={map} style={StyleSheet.absoluteFill} pins={mapPins} center={position} delta={0.028} showUser={locationGranted} onPinPress={open} />

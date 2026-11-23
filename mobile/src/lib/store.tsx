@@ -11,10 +11,13 @@ import { haversineM } from './format';
 
 const KEY_BASE = 'parksync.baseUrl';
 const KEY_TOKEN = 'parksync.token';
+const KEY_MODE = 'parksync.mode';
 /** Piața Unirii: folosită când utilizatorul nu dă acces la locație. */
 export const CLUJ_CENTER = { latitude: 46.7694, longitude: 23.5899 };
 
 export type Conn = 'connecting' | 'online' | 'offline';
+/** Ca la Airbnb: aceeași aplicație, două interfețe. Șoferul caută și plătește; gazda își administrează locurile. */
+export type Mode = 'driver' | 'host';
 export interface LatLng {
   latitude: number;
   longitude: number;
@@ -50,6 +53,8 @@ interface Ctx {
   signOut: () => Promise<void>;
   refreshUser: () => Promise<void>;
   setUser: (u: User) => void;
+  mode: Mode;
+  setMode: (m: Mode) => void;
   // date
   lots: Lot[];
   summary: Summary | null;
@@ -87,13 +92,15 @@ export function ParkSyncProvider({ children }: { children: ReactNode }) {
   const [position, setPosition] = useState<LatLng>(CLUJ_CENTER);
   const [locationGranted, setLocationGranted] = useState(false);
   const [epoch, setEpoch] = useState(0);
+  const [mode, setModeState] = useState<Mode>('driver');
   const wsRef = useRef<WebSocket | null>(null);
 
   // pornire: adresa salvată + sesiunea salvată
   useEffect(() => {
     let alive = true;
     (async () => {
-      const [b, t] = await Promise.all([AsyncStorage.getItem(KEY_BASE), tokenStore.get().catch(() => null)]);
+      const [b, t, m] = await Promise.all([AsyncStorage.getItem(KEY_BASE), tokenStore.get().catch(() => null),
+        AsyncStorage.getItem(KEY_MODE).catch(() => null)]);
       const base = b || defaultBaseUrl();
       let u: User | null = null;
       if (t) {
@@ -107,6 +114,7 @@ export function ParkSyncProvider({ children }: { children: ReactNode }) {
       setBase(base);
       setToken(u ? t : null);
       setUser(u);
+      if (m === 'host' && u) setModeState('host');
       setReady(true);
     })();
     return () => {
@@ -205,10 +213,16 @@ export function ParkSyncProvider({ children }: { children: ReactNode }) {
     await tokenStore.set(null);
     setToken(null);
     setUser(null);
+    setModeState('driver');
   }, [base, token]);
   const refreshUser = useCallback(async () => {
     if (token) setUser(await api.me(base, token));
   }, [base, token]);
+
+  const setMode = useCallback((m: Mode) => {
+    setModeState(m);
+    AsyncStorage.setItem(KEY_MODE, m).catch(() => undefined);
+  }, []);
 
   const setBaseUrl = useCallback(async (url: string) => {
     const clean = url.trim().replace(/\/$/, '');
@@ -232,7 +246,7 @@ export function ParkSyncProvider({ children }: { children: ReactNode }) {
 
   const value: Ctx = {
     ready, baseUrl: base, setBaseUrl, conn, error, reload: () => setEpoch((e) => e + 1),
-    user, token, signIn, signUp, signInDemo, signOut, refreshUser, setUser,
+    user, token, signIn, signUp, signInDemo, signOut, refreshUser, setUser, mode: user ? mode : 'driver', setMode,
     lots, summary, pins, position, locationGranted, refreshLocation,
   };
   return <ParkSyncContext.Provider value={value}>{children}</ParkSyncContext.Provider>;

@@ -12,7 +12,7 @@ import { c, sp } from '@/lib/theme';
 const POINTS: { icon: keyof typeof Ionicons.glyphMap; title: string; text: string }[] = [
   { icon: 'key', title: 'Locuri private, cu oră de plecare', text: 'Parchezi în curtea cuiva cât e la muncă și pleci înainte să se întoarcă.' },
   { icon: 'shield-checkmark', title: 'Încrederea se câștigă', text: 'Fiecare plecare la timp îți deschide mai multe locuri. Întârzierile costă.' },
-  { icon: 'swap-horizontal', title: 'Credite, nu bani', text: 'Împrumuți locul tău, câștigi credite, parchezi cu ele în altă parte.' },
+  { icon: 'cash', title: 'Câștigi din locul tău', text: 'Îl închiriezi cât ești plecat. Tu alegi prețul, noi îți arătăm cât cer parcările din jur.' },
 ];
 
 export default function AuthScreen() {

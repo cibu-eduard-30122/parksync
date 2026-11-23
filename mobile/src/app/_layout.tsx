@@ -42,7 +42,8 @@ export default function RootLayout() {
         <Stack.Screen name="lot/[id]" options={{ title: 'Parcare publică' }} />
         <Stack.Screen name="booking/[id]" options={{ title: 'Rezervare' }} />
         <Stack.Screen name="host/spot" options={{ title: 'Locul tău' }} />
-        <Stack.Screen name="wallet" options={{ title: 'Credite' }} />
+        <Stack.Screen name="wallet" options={{ title: 'Sold și câștiguri' }} />
+        <Stack.Screen name="payments" options={{ title: 'Plăți' }} />
       </Stack>
     </ParkSyncProvider>
   );

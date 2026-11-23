@@ -1,4 +1,4 @@
-// Profil: scorul de încredere explicat, creditele, verificările contului și setările de conexiune.
+// Profil: comutatorul șofer / gazdă, scorul de încredere explicat, soldul, plățile, verificările contului și conexiunea.
 import { Ionicons } from '@expo/vector-icons';
 import { useFocusEffect, useRouter } from 'expo-router';
 import { useCallback, useEffect, useState } from 'react';
@@ -7,7 +7,7 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 
 import { Avatar, Button, Card, errorText, FadeIn, Field, Notice, Press, Row, ScoreRing, success, T, Tag } from '@/components/ui';
 import { api, defaultBaseUrl, type User } from '@/lib/api';
-import { credits, minutes } from '@/lib/format';
+import { lei, minutes } from '@/lib/format';
 import { LEAD_MIN, remindersEnabled, remindersSupported, setRemindersEnabled, syncReminders } from '@/lib/reminders';
 import { useParkSync } from '@/lib/store';
 import { c, scoreColor, sp } from '@/lib/theme';
@@ -23,6 +23,7 @@ export default function ProfileScreen() {
     <SafeAreaView style={s.screen} edges={['top']}>
       <ScrollView contentContainerStyle={s.wrap} keyboardShouldPersistTaps="handled">
         <T v="display">Profil</T>
+        {user ? <ModeCard /> : null}
         {user ? <Account user={user} /> : (
           <Card style={{ gap: sp(3) }}>
             <T v="h">Nu ești autentificat</T>
@@ -103,15 +104,19 @@ function Account({ user }: { user: User }) {
         </Card>
       </FadeIn>
 
-      <FadeIn delay={60}>
-        <Press onPress={() => router.push('/wallet')}>
-          <Card style={{ flexDirection: 'row', alignItems: 'center', gap: sp(3) }}>
-            <View style={{ flex: 1 }}>
-              <T v="label">Credite</T>
-              <T v="num" color={c.brand}>{credits(user.wallet)}</T>
-              <T v="sub">Câștigi credite împrumutându-ți locul. Nu se cumpără și nu se schimbă în bani.</T>
-            </View>
-            <Ionicons name="chevron-forward" size={18} color={c.faint} />
+      <FadeIn delay={60} style={{ flexDirection: 'row', gap: sp(3) }}>
+        <Press onPress={() => router.push('/wallet')} outerStyle={{ flex: 1 }}>
+          <Card style={{ gap: 2 }}>
+            <T v="label">Sold</T>
+            <T v="num" color={c.brand}>{lei(user.wallet)}</T>
+            <T v="sub">Câștiguri și virări</T>
+          </Card>
+        </Press>
+        <Press onPress={() => router.push('/payments')} outerStyle={{ flex: 1 }}>
+          <Card style={{ gap: 2 }}>
+            <T v="label">Plăți</T>
+            <Ionicons name="card" size={26} color={c.text} style={{ marginVertical: 2 }} />
+            <T v="sub">Card, Google Pay, Apple Pay</T>
           </Card>
         </Press>
       </FadeIn>
@@ -179,6 +184,29 @@ function Reminders() {
   );
 }
 
+/** Comutatorul dintre cele două interfețe, ca „Treci la găzduire” de la Airbnb. */
+function ModeCard() {
+  const router = useRouter();
+  const { mode, setMode } = useParkSync();
+  const host = mode === 'host';
+  const flip = () => {
+    setMode(host ? 'driver' : 'host');
+    router.replace(host ? '/' : '/host');
+  };
+  return (
+    <Press onPress={flip} label={host ? 'Treci pe modul șofer' : 'Treci pe modul gazdă'} style={s.mode}>
+      <View style={s.modeIcon}><Ionicons name={host ? 'car-sport' : 'key'} size={20} color={c.onBrand} /></View>
+      <View style={{ flex: 1 }}>
+        <T v="strong" color={c.onBrand}>{host ? 'Treci pe modul șofer' : 'Treci pe modul gazdă'}</T>
+        <T v="sub" color={c.onBrand} style={{ opacity: 0.8 }}>
+          {host ? 'Caută și rezervă locuri în oraș.' : 'Închiriază-ți locul cât nu-l folosești și vezi cât câștigi.'}
+        </T>
+      </View>
+      <Ionicons name="swap-horizontal" size={20} color={c.onBrand} />
+    </Press>
+  );
+}
+
 function Server() {
   const { baseUrl, setBaseUrl, conn } = useParkSync();
   const [url, setUrl] = useState(baseUrl);
@@ -214,4 +242,6 @@ const s = StyleSheet.create({
   screen: { flex: 1, backgroundColor: c.bg },
   wrap: { padding: sp(4), gap: sp(3.5), maxWidth: 640, width: '100%', alignSelf: 'center' },
   tip: { flexDirection: 'row', gap: 10, backgroundColor: c.brandTint, borderRadius: 14, padding: sp(3.5) },
+  mode: { flexDirection: 'row', alignItems: 'center', gap: sp(3), backgroundColor: c.ink, borderRadius: 18, padding: sp(4) },
+  modeIcon: { width: 40, height: 40, borderRadius: 20, alignItems: 'center', justifyContent: 'center', backgroundColor: 'rgba(255,255,255,0.14)' },
 });

@@ -128,10 +128,98 @@ export interface Quote {
   reason?: string;
   start_ts: number;
   end_ts: number;
+  /** Prețul gazdei pentru interval (cu plafonul zilnic). */
   price: number;
+  service_fee: number;
+  total: number;
+  /** Rezervarea depășește plafonul zilnic: se plătesc doar primele ore. */
+  capped: boolean;
   host_returns_ts?: number;
   buffer_min?: number;
   latest_end_ts?: number;
+}
+
+// ---------------------------------------------------------------- plăți, prețuri, abonamente
+export type MethodKind = 'card' | 'google_pay' | 'apple_pay';
+export type PayMethodKind = MethodKind | 'sold' | 'abonament';
+
+export interface PayMethod {
+  id: number;
+  kind: MethodKind;
+  brand: string | null;
+  last4: string | null;
+  label: string;
+  default: boolean;
+  test: boolean;
+}
+
+export interface Payment {
+  id: string;
+  purpose: string;
+  method: string | null;
+  status: 'authorized' | 'captured' | 'voided' | 'refunded' | 'partially_refunded';
+  authorized: number;
+  captured: number;
+  refunded: number;
+  ts: number;
+  booking_id: number | null;
+  subscription_id: number | null;
+}
+
+export interface PriceRange {
+  min: number;
+  max: number;
+  recommended: number;
+  reference: { name: string; short_h: number; long_h: number; dist_m: number | null; src: string; fallback: boolean; max_h?: number };
+  demand: { index: number; occupancy: number; occupancy_live: boolean; searches_7d: number; event: string | null; quiet_day: boolean };
+  why: string[];
+  day_cap_hours: number;
+  fees: { host: number; driver: number };
+}
+
+export interface SubQuote {
+  spot_id: number;
+  days: number[];
+  start: string;
+  end: string;
+  occurrences: number;
+  skipped: string[];
+  first_ts: number;
+  period_start: number;
+  period_end: number;
+  per_day: number;
+  gross: number;
+  discount: number;
+  capped: boolean;
+  subtotal: number;
+  driver_fee: number;
+  total: number;
+  payout: number;
+  /** Cât ar costa aceleași zile rezervate la bucată, cu taxa inclusă. */
+  vs_hourly: number;
+}
+
+export interface Subscription {
+  id: number;
+  role: 'driver' | 'host';
+  status: 'active' | 'cancelled' | 'ended';
+  days: number[];
+  start: string;
+  end: string;
+  period_start: number;
+  period_end: number;
+  renews: boolean;
+  price: number;
+  driver_fee: number;
+  total: number;
+  payout: number;
+  pay_method: PayMethodKind;
+  next_booking_id: number | null;
+  next_ts: number | null;
+  days_left: number;
+  spot: { id: number; title: string; address: string; kind: string; lat: number; lon: number };
+  other: { id: number; name: string };
+  plate: string | null;
 }
 
 export interface Spot {
@@ -151,6 +239,10 @@ export interface Spot {
   windows: Window[];
   host: HostCard;
   mine: boolean;
+  /** Gazda acceptă abonamente lunare pe acest loc, cu reducerea dată (0..0,6). */
+  subs: boolean;
+  sub_discount: number;
+  day_cap_hours: number;
   quote?: Quote;
   reviews?: { stars: number; comment: string; ts: number; by: string }[];
 }
@@ -158,12 +250,13 @@ export interface Spot {
 export interface MySpot extends Spot {
   completed: number;
   earned: number;
+  subscribers: number;
   next_booking: Booking | null;
   sensor: SensorInfo | null;
   events: SpotEvent[];
 }
 
-export type BookingStatus = 'confirmed' | 'active' | 'completed' | 'cancelled' | 'cancelled_host' | 'no_show';
+export type BookingStatus = 'confirmed' | 'active' | 'completed' | 'cancelled' | 'cancelled_host' | 'no_show' | 'skipped';
 
 export interface Booking {
   id: number;
@@ -177,6 +270,12 @@ export interface Booking {
   price: number;
   late_fee: number;
   late_min: number;
+  driver_fee: number;
+  total: number;
+  host_fee: number;
+  payout: number;
+  pay_method: PayMethodKind;
+  subscription_id: number | null;
   checkin_ts: number | null;
   checkout_ts: number | null;
   checkin_src: 'senzor' | 'manual' | null;
@@ -202,6 +301,9 @@ export interface MatchOption {
   price_total: number;
   price_hour: number;
   price_estimated?: boolean;
+  price_subtotal?: number;
+  service_fee?: number;
+  subs?: boolean;
   certainty: number;
   cost_min: number;
   score: number;
@@ -259,6 +361,16 @@ export interface SpotInput {
   ev: boolean;
   min_trust: number;
   access_notes: string;
+  subs: boolean;
+  sub_discount: number;
+}
+
+export interface SubInput {
+  spot_id: number;
+  days: number[];
+  start: string;
+  end: string;
+  method_id?: number | null;
 }
 
 // ---------------------------------------------------------------- transport
@@ -283,7 +395,7 @@ export function wsUrl(base: string): string {
 }
 
 interface Opts {
-  method?: 'GET' | 'POST' | 'PATCH';
+  method?: 'GET' | 'POST' | 'PATCH' | 'DELETE';
   body?: unknown;
   token?: string | null;
   timeoutMs?: number;
@@ -341,8 +453,25 @@ export const api = {
     request<MatchResult>(b, '/api/match', { method: 'POST', token, body }),
   spot: (b: string, token: string | null, id: number, start_ts?: number, duration_min?: number) =>
     request<Spot>(b, `/api/spots/${id}?${qs({ start_ts, duration_min })}`, { token }),
-  book: (b: string, token: string, body: { spot_id: number; start_ts: number; duration_min: number }) =>
+  book: (b: string, token: string, body: { spot_id: number; start_ts: number; duration_min: number; method_id?: number | null }) =>
     request<Booking>(b, '/api/bookings', { method: 'POST', token, body }),
+  // plăți (procesator simulat: nicio sumă nu e reală)
+  methods: (b: string, token: string) => request<PayMethod[]>(b, '/api/me/methods', { token }),
+  addMethod: (b: string, token: string, kind: MethodKind, brand?: string) =>
+    request<PayMethod>(b, '/api/me/methods', { method: 'POST', token, body: { kind, brand: brand ?? 'visa' } }),
+  defaultMethod: (b: string, token: string, id: number) =>
+    request<PayMethod[]>(b, `/api/me/methods/${id}/default`, { method: 'POST', token }),
+  removeMethod: (b: string, token: string, id: number) => request<PayMethod[]>(b, `/api/me/methods/${id}`, { method: 'DELETE', token }),
+  payments: (b: string, token: string) => request<Payment[]>(b, '/api/me/payments', { token }),
+  payout: (b: string, token: string) => request<{ amount: number; status: string }>(b, '/api/me/payout', { method: 'POST', token }),
+  priceRange: (b: string, token: string, lat: number, lon: number) =>
+    request<PriceRange>(b, `/api/pricing/range?${qs({ lat, lon })}`, { token }),
+  // abonamente
+  subQuote: (b: string, token: string, body: SubInput) => request<SubQuote>(b, '/api/subscriptions/quote', { method: 'POST', token, body }),
+  subscribe: (b: string, token: string, body: SubInput) => request<Subscription>(b, '/api/subscriptions', { method: 'POST', token, body }),
+  subscriptions: (b: string, token: string) =>
+    request<{ as_driver: Subscription[]; as_host: Subscription[] }>(b, '/api/subscriptions', { token }),
+  cancelSub: (b: string, token: string, id: number) => request<Subscription>(b, `/api/subscriptions/${id}/cancel`, { method: 'POST', token }),
   bookings: (b: string, token: string) => request<{ as_driver: Booking[]; as_host: Booking[] }>(b, '/api/bookings', { token }),
   bookingAction: (b: string, token: string, id: number, action: 'checkin' | 'checkout' | 'cancel') =>
     request<Booking>(b, `/api/bookings/${id}/${action}`, { method: 'POST', token }),

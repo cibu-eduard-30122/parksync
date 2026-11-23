@@ -1,0 +1,156 @@
+{
+  "_info": "Tarifele publice din Cluj-Napoca folosite ca reper de preț. Prețuri 2026 (lei, TVA inclus). Coordonatele parkingurilor sunt aproximative (centrul parcării). Zonele stradale sunt aproximate ca cercuri în jurul Pieței Unirii; în realitate sunt liste de străzi. Zonele I și II se plătesc 07:00-21:00 (tpark.io); zilele exceptate nu sunt publicate clar, așa că nu le modelăm.",
+  "sources": {
+    "faclia": "https://ziarulfaclia.ro/tarifele-la-parcari-la-cluj-napoca-pentru-2026/",
+    "primaria": "https://primariaclujnapoca.ro/parcari/parkinguri/parcare-cu-tarifare-orara-in-parkinguri/",
+    "tpark": "https://tpark.io/oras/plata-parcare-cluj-napoca/",
+    "iulius": "https://cluj.iuliusmall.com/ro/regulament-parcare",
+    "parkapp": "https://www.parkapp.ro/cluj",
+    "airport": "https://www.airportcluj.ro/transport-si-acces/parcare/"
+  },
+  "fees": {
+    "host": 0.1,
+    "driver": 0.07
+  },
+  "range": {
+    "max_ratio": 0.85,
+    "min_ratio": 0.35,
+    "min_lei": 1.0,
+    "day_cap_hours": 6
+  },
+  "monthly_ref_lei": 321,
+  "monthly_ref_note": "chiria lunară mediană a unui loc 24/7 în Cluj, 60 EUR, din anunțurile ParkApp",
+  "fallback": {
+    "name": "parking de cartier",
+    "cost_2h": 4.0,
+    "cost_8h": 9.0,
+    "src": "primaria",
+    "note": "în afara zonelor cu plată, reperul e tariful parkingurilor de cartier"
+  },
+  "references": [
+    {
+      "id": "zona1",
+      "name": "stradal zona I",
+      "kind": "street",
+      "lat": 46.7694,
+      "lon": 23.5899,
+      "radius_m": 650,
+      "cost_2h": 16.0,
+      "cost_8h": null,
+      "hours": [
+        7,
+        21
+      ],
+      "max_h": 2,
+      "src": "faclia"
+    },
+    {
+      "id": "zona2",
+      "name": "stradal zona II",
+      "kind": "street",
+      "lat": 46.7694,
+      "lon": 23.5899,
+      "radius_m": 1700,
+      "cost_2h": 6.0,
+      "cost_8h": 24.0,
+      "hours": [
+        7,
+        21
+      ],
+      "src": "faclia",
+      "min_radius_m": 650
+    },
+    {
+      "id": "unirii",
+      "name": "Parking Unirii",
+      "kind": "garage",
+      "lat": 46.77,
+      "lon": 23.5894,
+      "cost_2h": 16.0,
+      "cost_8h": 112.0,
+      "src": "primaria"
+    },
+    {
+      "id": "mviteazul",
+      "name": "Parking Mihai Viteazul",
+      "kind": "garage",
+      "lat": 46.7718,
+      "lon": 23.5948,
+      "cost_2h": 16.0,
+      "cost_8h": 112.0,
+      "src": "primaria"
+    },
+    {
+      "id": "motilor",
+      "name": "Parking Moților",
+      "kind": "garage",
+      "lat": 46.7683,
+      "lon": 23.5801,
+      "cost_2h": 16.0,
+      "cost_8h": 64.0,
+      "hours": [
+        7,
+        19
+      ],
+      "days": [
+        0,
+        1,
+        2,
+        3,
+        4
+      ],
+      "night_cost": 7.5,
+      "src": "primaria"
+    },
+    {
+      "id": "cipariu",
+      "name": "Parking Cipariu",
+      "kind": "garage",
+      "lat": 46.7666,
+      "lon": 23.6011,
+      "cost_2h": 6.0,
+      "cost_8h": 24.0,
+      "src": "primaria"
+    },
+    {
+      "id": "hasdeu",
+      "name": "Parking Hașdeu",
+      "kind": "garage",
+      "lat": 46.7623,
+      "lon": 23.5825,
+      "cost_2h": 6.0,
+      "cost_8h": 24.0,
+      "src": "primaria"
+    },
+    {
+      "id": "primaverii",
+      "name": "Parking Primăverii",
+      "kind": "garage",
+      "lat": 46.7567,
+      "lon": 23.552,
+      "cost_2h": 4.0,
+      "cost_8h": 9.0,
+      "src": "primaria"
+    },
+    {
+      "id": "baisoara",
+      "name": "Parking Băișoara",
+      "kind": "garage",
+      "lat": 46.7533,
+      "lon": 23.545,
+      "cost_2h": 4.0,
+      "cost_8h": 9.0,
+      "src": "primaria"
+    },
+    {
+      "id": "iulius",
+      "name": "Iulius Mall",
+      "kind": "garage",
+      "lat": 46.7715,
+      "lon": 23.6264,
+      "cost_2h": 10.0,
+      "cost_8h": 40.0,
+      "src": "iulius"
+    }
+  ]
+}

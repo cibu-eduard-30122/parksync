@@ -1,4 +1,4 @@
-"""ParkSync Market: conturi, locuri private împrumutate pe un orar, rezervări, portofel de credite.
+"""ParkSync Market: conturi, locuri private închiriate pe un orar, rezervări, abonamente, plăți în lei.
 
 Tot ce ține de timp primește `now` explicit (secunde Unix), ca aceeași logică să ruleze atât în backend
 (ceas real), cât și în simularea cu mii de utilizatori (ceas simulat).
@@ -7,7 +7,11 @@ Reguli:
   - un loc privat are ferestre săptămânale în care proprietarul e plecat (ex. L-V 08:00-17:00)
   - o rezervare trebuie să se termine cu o MARJĂ înainte de sfârșitul ferestrei; marja depinde de
     punctualitatea dovedită a șoferului (vezi trust.py), nu e aceeași pentru toți
-  - plata se face în credite: se blochează la rezervare, ajung la gazdă la plecare
+  - plata e în lei: suma se blochează pe card (sau din sold) la rezervare și se încasează la plecare; gazda
+    primește prețul minus comisionul de 10%, șoferul plătește în plus o taxă de serviciu de 7% (vezi pricing.py)
+  - prețul pe oră îl alege gazda într-un interval calculat din tarifele publice; peste 6 ore se plătește cel mult
+    prețul a 6 ore (plafon zilnic)
+  - abonament: același loc în aceleași zile și ore, plătit la 4 săptămâni, cu reducere; o zi lipsă nu scade scorul
   - anulare gratuită până la 30 min înainte; după aceea gazda primește jumătate
   - neprezentare (fără check-in în 30 min): gazda primește tot, șoferul pierde din scor
   - întârziere la plecare: taxă dublă pe minutele depășite + efect asupra scorului și a marjei viitoare
@@ -22,10 +26,15 @@ from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
 from . import trust
+from .payments import PaymentError, SimulatedGateway
+from .pricing import SCHEMA as PRICING_SCHEMA, Pricing
 from .trust import DriverStats, HostStats
 
 TZ = ZoneInfo("Europe/Bucharest")
-SIGNUP_CREDITS_C = 30_00           # 30 de credite la înscriere (1 credit = 100 de unități)
+SIGNUP_CREDITS_C = 10_00           # credit de bun venit: 10 lei în sold (sume în bani: 1 leu = 100)
+SUB_WEEKS = 4                      # un abonament se plătește pe 4 săptămâni
+SUB_MIN_OCCURRENCES = 4
+MIN_PAYOUT_C = 20_00
 TURNOVER_MIN = 10                  # pauză între două rezervări pe același loc
 MIN_DURATION_MIN, MAX_DURATION_MIN = 30, 12 * 60
 FREE_CANCEL_MIN = 30
@@ -74,6 +83,10 @@ CREATE TABLE IF NOT EXISTS sensor_state (sensor_id INTEGER PRIMARY KEY, spot_id 
 CREATE TABLE IF NOT EXISTS spot_events (id INTEGER PRIMARY KEY, spot_id INTEGER NOT NULL, booking_id INTEGER, kind TEXT NOT NULL,
   ts REAL NOT NULL, text TEXT NOT NULL);
 CREATE INDEX IF NOT EXISTS spot_events_spot ON spot_events(spot_id, ts);
+CREATE TABLE IF NOT EXISTS subscriptions (id INTEGER PRIMARY KEY, driver_id INTEGER NOT NULL, spot_id INTEGER NOT NULL,
+  host_id INTEGER NOT NULL, days TEXT NOT NULL, start_min INTEGER NOT NULL, end_min INTEGER NOT NULL,
+  pay_method TEXT NOT NULL, method_id INTEGER, status TEXT NOT NULL, period_start REAL NOT NULL, period_end REAL NOT NULL,
+  period_c INTEGER NOT NULL, driver_fee_c INTEGER NOT NULL, created REAL NOT NULL, cancelled_at REAL);
 """
 
 
@@ -105,22 +118,36 @@ def fuzz(lat: float, lon: float, spot_id: int) -> tuple[float, float]:
 
 
 class Market:
-    def __init__(self, db_path=":memory:"):
+    def __init__(self, db_path=":memory:", pricing: Pricing | None = None):
         self.db = sqlite3.connect(str(db_path), check_same_thread=False)
         self.db.row_factory = sqlite3.Row
         self.db.executescript(SCHEMA)
+        self.pricing = pricing or Pricing()
+        self.pricing.db = self.db                 # observațiile de preț și căutările stau în aceeași bază
+        self.db.executescript(PRICING_SCHEMA)
+        self.fees = self.pricing.fees
+        self.pay = SimulatedGateway(self.db)
         self._migrate()
         self._fails: dict[str, list[float]] = {}
 
     def _migrate(self):
         """Baze de date create înainte de senzorii locurilor private: adaugă coloanele și dă fiecărui loc un senzor."""
         for table, col, typ in (("spots", "sensor_id", "INTEGER"), ("bookings", "checkin_src", "TEXT"),
-                                ("bookings", "checkout_src", "TEXT")):
+                                ("bookings", "checkout_src", "TEXT"), ("bookings", "driver_fee_c", "INTEGER DEFAULT 0"),
+                                ("bookings", "host_fee_c", "INTEGER DEFAULT 0"), ("bookings", "pay_method", "TEXT DEFAULT 'sold'"),
+                                ("bookings", "payment_id", "TEXT"), ("bookings", "subscription_id", "INTEGER"),
+                                ("spots", "subs", "INTEGER DEFAULT 1"), ("spots", "sub_discount", "REAL DEFAULT 0.4")):
             if col not in {r[1] for r in self.db.execute(f"PRAGMA table_info({table})")}:
                 self.db.execute(f"ALTER TABLE {table} ADD COLUMN {col} {typ}")
         self.db.execute("CREATE UNIQUE INDEX IF NOT EXISTS spots_sensor ON spots(sensor_id)")
         for r in self.db.execute("SELECT id FROM spots WHERE sensor_id IS NULL ORDER BY id").fetchall():
             self.db.execute("UPDATE spots SET sensor_id=? WHERE id=?", (self._next_sensor_id(), r["id"]))
+        if self.db.execute("PRAGMA user_version").fetchone()[0] < 2:
+            # trecerea de la credite la lei: prețurile vechi se aduc în intervalul permis de piață
+            for r in self.db.execute("SELECT id, lat, lon, price_c FROM spots").fetchall():
+                lo, hi, _ = self.pricing.bounds(r["lat"], r["lon"], self.pricing.typical_time(self.windows_of(r["id"])))
+                self.db.execute("UPDATE spots SET price_c=? WHERE id=?", (round(min(hi, max(lo, r["price_c"] / 100)) * 100), r["id"]))
+            self.db.execute("PRAGMA user_version=2")
         self.db.commit()
 
     def _next_sensor_id(self) -> int:
@@ -232,7 +259,7 @@ class Market:
                     "wallet": u["wallet_c"] / 100, "trust": trust.driver_breakdown(ds)}
         return out
 
-    # ------------------------------------------------------------------ portofel
+    # ------------------------------------------------------------------ sold (lei)
     def _ledger(self, uid: int, amount_c: int, reason: str, booking_id: int | None, now: float):
         self.db.execute("INSERT INTO ledger (user_id,amount_c,reason,booking_id,ts) VALUES (?,?,?,?,?)",
                         (uid, amount_c, reason, booking_id, now))
@@ -246,19 +273,95 @@ class Market:
         return [{"amount": r["amount_c"] / 100, "reason": r["reason"], "ts": r["ts"], "booking_id": r["booking_id"]}
                 for r in self.db.execute("SELECT * FROM ledger WHERE user_id=? ORDER BY id DESC LIMIT ?", (uid, limit))]
 
+    def payout(self, uid: int, now: float | None = None) -> dict:
+        """Gazda cere virarea soldului în cont. Simulat: în producție ar fi un transfer Stripe Connect / bancar."""
+        now = now or time.time()
+        u = self._user(uid)
+        if u["wallet_c"] < MIN_PAYOUT_C:
+            raise MarketError(f"Poți retrage de la {MIN_PAYOUT_C / 100:.0f} lei în sus.", 409)
+        amount = u["wallet_c"]
+        self._move(uid, -amount, "virare în cont (simulat)", None, now)
+        self.db.execute("INSERT INTO payouts (user_id,amount_c,iban_last4,status,created) VALUES (?,?,?,?,?)",
+                        (uid, amount, None, "simulat", now))
+        self.db.commit()
+        return {"amount": amount / 100, "status": "simulat"}
+
+    # ------------------------------------------------------------------ prețuri și plată
+    def quote_c(self, price_h_c: int, minutes: float) -> dict:
+        """Costul unei șederi (cu plafonul zilnic), împărțit în taxă șofer, comision gazdă și ce primește gazda."""
+        return self.fees.split(self.pricing.charge_c(price_h_c, minutes))
+
+    @staticmethod
+    def money(split: dict) -> dict:
+        return {k.removesuffix("_c"): v / 100 for k, v in split.items()}
+
+    def _pay_in(self, uid: int, method_id: int | None, amount_c: int, purpose: str, now: float, booking_id: int | None = None,
+                authorize: bool = True) -> tuple[str, str | None]:
+        """Încasează (sau blochează) o sumă de la șofer: din sold dacă nu alege o metodă, altfel prin procesator.
+        Întoarce (metoda, id-ul plății)."""
+        if method_id is None:
+            bal = self._user(uid)["wallet_c"]
+            if bal < amount_c:
+                raise MarketError(f"Nu ai destui bani în sold ({bal / 100:.2f} lei din {amount_c / 100:.2f}). "
+                                  "Alege un card, Google Pay sau Apple Pay.", 402)
+            self._move(uid, -amount_c, purpose, booking_id, now)
+            return "sold", None
+        try:
+            m = self.pay.method(uid, method_id)
+            fn = self.pay.authorize if authorize else self.pay.charge
+            pid = fn(uid, method_id, amount_c, purpose, now, booking_id)
+        except PaymentError as e:
+            raise MarketError(e.message, e.code)
+        return m["kind"], pid
+
+    def _method_of(self, b) -> int | None:
+        if b["pay_method"] == "abonament":
+            sub = self.db.execute("SELECT method_id FROM subscriptions WHERE id=?", (b["subscription_id"],)).fetchone()
+            return sub["method_id"] if sub else None
+        if b["payment_id"]:
+            return self.db.execute("SELECT method_id FROM payments WHERE id=?", (b["payment_id"],)).fetchone()[0]
+        return None
+
+    def _charge_extra(self, b, amount_c: int, purpose: str, now: float):
+        """Plată în plus pe o rezervare existentă (depășire), cu aceeași metodă ca rezervarea."""
+        if amount_c <= 0:
+            return
+        method_id = self._method_of(b)
+        if method_id is None:
+            self._move(b["driver_id"], -amount_c, purpose, b["id"], now)       # soldul poate intra pe minus: datorie
+        else:
+            self.pay.charge(b["driver_id"], method_id, amount_c, purpose, now, b["id"])
+
+    def _settle(self, b, driver_pays_c: int, host_gross_c: int, reason: str, now: float):
+        """Închide plata unei rezervări: șoferul plătește `driver_pays_c` din suma blocată (restul i se eliberează),
+        gazda primește `host_gross_c` minus comision. Rezervările din abonament sunt deja plătite."""
+        if b["pay_method"] == "sold":
+            back = b["price_c"] + b["driver_fee_c"] - driver_pays_c
+            if back > 0:
+                self._move(b["driver_id"], back, "restituit în sold", b["id"], now)
+        elif b["payment_id"]:
+            if driver_pays_c > 0:
+                self.pay.capture(b["payment_id"], driver_pays_c, now)
+            else:
+                self.pay.void(b["payment_id"], now)
+        host_fee = round(host_gross_c * self.fees.host)
+        if host_gross_c:
+            self._move(b["host_id"], host_gross_c - host_fee, reason, b["id"], now)
+        self.db.execute("UPDATE bookings SET host_fee_c=? WHERE id=?", (host_fee, b["id"]))
+
     # ------------------------------------------------------------------ locuri
     def create_spot(self, owner_id: int, title: str, address: str, lat: float, lon: float, kind: str, price: float,
                     windows: list[dict], covered: bool = False, ev: bool = False, min_trust: int = 0,
-                    access_notes: str = "", now: float | None = None) -> dict:
+                    access_notes: str = "", subs: bool = True, sub_discount: float = 0.4, now: float | None = None) -> dict:
         now = now or time.time()
-        self._validate_spot(title, address, lat, lon, kind, price, min_trust)
         rows = self._parse_windows(windows)
+        self._validate_spot(title, address, lat, lon, kind, price, min_trust, windows, sub_discount)
         # Fiecare loc primește un senzor. În producție, gazda ar scana codul de pe dispozitiv; în prototip îl alocăm noi.
         cur = self.db.execute(
-            "INSERT INTO spots (owner_id,title,address,lat,lon,kind,covered,ev,price_c,min_trust,access_notes,created,sensor_id) "
-            "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            "INSERT INTO spots (owner_id,title,address,lat,lon,kind,covered,ev,price_c,min_trust,access_notes,created,sensor_id,"
+            "subs,sub_discount) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
             (owner_id, title.strip(), address.strip(), lat, lon, kind, int(covered), int(ev), round(price * 100),
-             int(min_trust), access_notes.strip(), now, self._next_sensor_id()))
+             int(min_trust), access_notes.strip(), now, self._next_sensor_id(), int(subs), float(sub_discount)))
         self.db.executemany("INSERT INTO windows VALUES (?,?,?,?)", [(cur.lastrowid, *r) for r in rows])
         self.db.commit()
         return self.spot_view(cur.lastrowid, viewer=owner_id)
@@ -269,8 +372,12 @@ class Market:
             raise MarketError("Nu e locul tău.", 403)
         merged = {k: f.get(k) if f.get(k) is not None else s[k] for k in ("title", "address", "lat", "lon", "kind", "min_trust")}
         price = f["price"] if f.get("price") is not None else s["price_c"] / 100
+        windows = f["windows"] if f.get("windows") is not None else self.windows_of(spot_id)
+        sub_discount = f["sub_discount"] if f.get("sub_discount") is not None else s["sub_discount"]
         self._validate_spot(merged["title"], merged["address"], merged["lat"], merged["lon"], merged["kind"], price,
-                            merged["min_trust"])
+                            merged["min_trust"], windows, sub_discount)
+        self.db.execute("UPDATE spots SET subs=?, sub_discount=? WHERE id=?",
+                        (int(f["subs"]) if f.get("subs") is not None else s["subs"], float(sub_discount), spot_id))
         self.db.execute(
             "UPDATE spots SET title=?,address=?,lat=?,lon=?,kind=?,min_trust=?,price_c=?,covered=?,ev=?,access_notes=?,active=? WHERE id=?",
             (merged["title"].strip(), merged["address"].strip(), merged["lat"], merged["lon"], merged["kind"],
@@ -286,8 +393,7 @@ class Market:
         self.db.commit()
         return self.spot_view(spot_id, viewer=owner_id)
 
-    @staticmethod
-    def _validate_spot(title, address, lat, lon, kind, price, min_trust):
+    def _validate_spot(self, title, address, lat, lon, kind, price, min_trust, windows=None, sub_discount=0.4):
         if len(title.strip()) < 3:
             raise MarketError("Dă-i locului un nume scurt (ex. „Curte pe Dorobanților”).")
         if len(address.strip()) < 4:
@@ -296,8 +402,12 @@ class Market:
             raise MarketError("Deocamdată ParkSync funcționează doar în Cluj-Napoca.")
         if kind not in SPOT_KINDS:
             raise MarketError("Tip de loc necunoscut.")
-        if not (0 <= price <= 50):
-            raise MarketError("Prețul trebuie să fie între 0 și 50 de credite pe oră.")
+        lo, hi, ref = self.pricing.bounds(lat, lon, self.pricing.typical_time(windows))
+        if not (lo - 1e-9 <= price <= hi + 1e-9):
+            raise MarketError(f"În zona asta prețul trebuie să fie între {lo:.2f} și {hi:.2f} lei pe oră, ca șoferii să "
+                              f"plătească mai puțin decât la {ref['name']}.")
+        if not (0 <= float(sub_discount) <= 0.6):
+            raise MarketError("Reducerea pentru abonament poate fi între 0 și 60%.")
         if not (0 <= int(min_trust) <= 90):
             raise MarketError("Scorul minim cerut trebuie să fie între 0 și 90.")
 
@@ -349,6 +459,7 @@ class Market:
         lat, lon = (s["lat"], s["lon"]) if full else fuzz(s["lat"], s["lon"], spot_id)
         return {"id": s["id"], "title": s["title"], "kind": s["kind"], "covered": bool(s["covered"]), "ev": bool(s["ev"]),
                 "price": s["price_c"] / 100, "min_trust": s["min_trust"], "active": bool(s["active"]),
+                "subs": bool(s["subs"]), "sub_discount": s["sub_discount"], "day_cap_hours": self.pricing.day_cap_hours,
                 "lat": lat, "lon": lon, "exact": full,
                 "address": s["address"] if full else self._area(s["address"]),
                 "access_notes": s["access_notes"] if full else None,
@@ -367,13 +478,14 @@ class Market:
         for r in self.db.execute("SELECT id FROM spots WHERE owner_id=? ORDER BY id", (owner_id,)):
             v = self.spot_view(r["id"], viewer=owner_id, now=now)
             st = self.db.execute(
-                "SELECT COUNT(*) n, COALESCE(SUM(price_c+late_fee_c),0) c FROM bookings WHERE spot_id=? AND status='completed'",
-                (r["id"],)).fetchone()
+                "SELECT COUNT(*) n, COALESCE(SUM(price_c+late_fee_c-host_fee_c),0) c FROM bookings WHERE spot_id=? "
+                "AND status IN ('completed','no_show','skipped')", (r["id"],)).fetchone()
+            subs = self.db.execute("SELECT COUNT(*) FROM subscriptions WHERE spot_id=? AND status='active'", (r["id"],)).fetchone()[0]
             nxt = self.db.execute(
                 "SELECT b.*, u.name driver_name FROM bookings b JOIN users u ON u.id=b.driver_id "
                 "WHERE spot_id=? AND status IN ('confirmed','active') AND end_ts>? ORDER BY start_ts LIMIT 1",
                 (r["id"], now - 3600)).fetchone()
-            v |= {"completed": st["n"], "earned": st["c"] / 100,
+            v |= {"completed": st["n"], "earned": st["c"] / 100, "subscribers": subs,
                   "next_booking": self.booking_view(nxt["id"], owner_id, now) if nxt else None,
                   "sensor": self.sensor_health(r["id"], now), "events": self.spot_events(r["id"], 4)}
             out.append(v)
@@ -429,7 +541,7 @@ class Market:
 
     # ------------------------------------------------------------------ rezervări
     def book(self, driver_id: int, spot_id: int, start_ts: float, end_ts: float, now: float | None = None,
-             eps: float = trust.EPS_DEFAULT, fixed_buffer_min: int | None = None) -> dict:
+             eps: float = trust.EPS_DEFAULT, fixed_buffer_min: int | None = None, method_id: int | None = None) -> dict:
         now = now or time.time()
         spot, driver = self._spot(spot_id), self._user(driver_id)
         dur = (end_ts - start_ts) / 60
@@ -446,15 +558,20 @@ class Market:
         if self.db.execute("SELECT 1 FROM bookings WHERE driver_id=? AND status IN ('confirmed','active') AND start_ts<? AND end_ts>?",
                            (driver_id, end_ts, start_ts)).fetchone():
             raise MarketError("Ai deja o rezervare în acest interval.", 409)
-        price_c = round(spot["price_c"] * dur / 60)
-        if driver["wallet_c"] < price_c:
-            raise MarketError(f"Nu ai destule credite ({driver['wallet_c'] / 100:.0f} din {price_c / 100:.0f}). "
-                              "Câștigi credite împrumutându-ți locul.", 402)
+        q = self.quote_c(spot["price_c"], dur)
         cur = self.db.execute(
-            "INSERT INTO bookings (spot_id,driver_id,host_id,start_ts,end_ts,window_end_ts,buffer_min,status,price_c,created) "
-            "VALUES (?,?,?,?,?,?,?,?,?,?)",
-            (spot_id, driver_id, spot["owner_id"], start_ts, end_ts, wend, buffer, "confirmed", price_c, now))
-        self._move(driver_id, -price_c, "rezervare (blocat)", cur.lastrowid, now)
+            "INSERT INTO bookings (spot_id,driver_id,host_id,start_ts,end_ts,window_end_ts,buffer_min,status,price_c,created,"
+            "driver_fee_c) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+            (spot_id, driver_id, spot["owner_id"], start_ts, end_ts, wend, buffer, "confirmed", q["subtotal_c"], now,
+             q["driver_fee_c"]))
+        try:
+            kind, pid = self._pay_in(driver_id, method_id, q["total_c"], "rezervare", now, cur.lastrowid)
+        except MarketError:
+            self.db.rollback()
+            raise
+        self.db.execute("UPDATE bookings SET pay_method=?, payment_id=? WHERE id=?", (kind, pid, cur.lastrowid))
+        _, _, ref = self.pricing.bounds(spot["lat"], spot["lon"])
+        self.pricing.record(spot["lat"], spot["lon"], spot["price_c"] / 100, ref["short_h"], booked=True)
         self.db.commit()
         return self.booking_view(cur.lastrowid, driver_id, now)
 
@@ -471,17 +588,23 @@ class Market:
             raise MarketError("Nu e rezervarea ta.", 403)
         if b["status"] != "confirmed":
             raise MarketError("Rezervarea nu mai poate fi anulată.", 409)
+        if b["pay_method"] == "abonament" and user_id == b["driver_id"]:
+            raise MarketError("Ziua face parte dintr-un abonament: dacă nu vii, locul rămâne al tău și scorul nu scade.", 409)
         if user_id == b["host_id"]:
-            self._move(b["driver_id"], b["price_c"], "anulată de gazdă (restituit)", bid, now)
+            if b["pay_method"] == "abonament":
+                self._move(b["driver_id"], b["price_c"], "zi de abonament anulată de gazdă (restituit)", bid, now)
+            else:
+                self._settle(b, 0, 0, "", now)
             self.db.execute("UPDATE users SET h_cancel=h_cancel+1 WHERE id=?", (b["host_id"],))
             status = "cancelled_host"
         elif b["start_ts"] - now >= FREE_CANCEL_MIN * 60:
-            self._move(b["driver_id"], b["price_c"], "anulare gratuită (restituit)", bid, now)
+            self._settle(b, 0, 0, "", now)
             status = "cancelled"
         else:
             half = b["price_c"] // 2
-            self._move(b["driver_id"], b["price_c"] - half, "anulare târzie (restituit jumătate)", bid, now)
-            self._move(b["host_id"], half, "compensație anulare târzie", bid, now)
+            half_fee = round(half * self.fees.driver)
+            self._settle(b, half + half_fee, half, "compensație anulare târzie", now)
+            self.db.execute("UPDATE bookings SET price_c=?, driver_fee_c=? WHERE id=?", (half, half_fee, bid))
             self.db.execute("UPDATE users SET d_cancel_late=d_cancel_late+1 WHERE id=?", (b["driver_id"],))
             status = "cancelled"
         self.db.execute("UPDATE bookings SET status=? WHERE id=?", (status, bid))
@@ -529,10 +652,12 @@ class Market:
         fee_c = round(spot["price_c"] * LATE_FEE_FACTOR * late_min / 60) if is_late else 0
         self.db.execute("UPDATE bookings SET status='completed', checkout_ts=?, checkout_src=?, late_min=?, late_fee_c=? WHERE id=?",
                         (now, src, late_min if is_late else 0, fee_c, b["id"]))
-        self._move(b["host_id"], b["price_c"], "loc împrumutat", b["id"], now)
+        self._settle(b, b["price_c"] + b["driver_fee_c"], b["price_c"], "loc închiriat", now)
         if fee_c:
-            self._move(b["driver_id"], -fee_c, f"întârziere {late_min:.0f} min", b["id"], now)
-            self._move(b["host_id"], fee_c, "compensație întârziere", b["id"], now)
+            self._charge_extra(b, fee_c, f"depășire {late_min:.0f} min", now)
+            late_host_fee = round(fee_c * self.fees.host)
+            self._move(b["host_id"], fee_c - late_host_fee, "compensație depășire", b["id"], now)
+            self.db.execute("UPDATE bookings SET host_fee_c=host_fee_c+? WHERE id=?", (late_host_fee, b["id"]))
         self.db.execute("UPDATE users SET d_done=d_done+1, d_late=d_late+?, d_late_min=d_late_min+? WHERE id=?",
                         (int(is_late), late_min if is_late else 0, b["driver_id"]))
         self.db.execute("UPDATE users SET h_done=h_done+1 WHERE id=?", (b["host_id"],))
@@ -554,12 +679,25 @@ class Market:
         nb = self.next_busy(b["spot_id"], b["end_ts"])
         if nb is not None and new_end + TURNOVER_MIN * 60 > nb:
             raise MarketError("Următoarea rezervare pe acest loc începe prea curând.", 409)
-        spot, driver = self._spot(b["spot_id"]), self._user(driver_id)
-        extra_c = round(spot["price_c"] * extra_min / 60)
-        if driver["wallet_c"] < extra_c:
-            raise MarketError("Nu ai destule credite pentru prelungire.", 402)
-        self._move(driver_id, -extra_c, f"prelungire {extra_min} min", bid, now)
-        self.db.execute("UPDATE bookings SET end_ts=?, price_c=price_c+? WHERE id=?", (new_end, extra_c, bid))
+        spot = self._spot(b["spot_id"])
+        old_min, new_min = (b["end_ts"] - b["start_ts"]) / 60, (new_end - b["start_ts"]) / 60
+        extra_c = self.pricing.charge_c(spot["price_c"], new_min) - self.pricing.charge_c(spot["price_c"], old_min)
+        extra_fee = round(extra_c * self.fees.driver) if b["pay_method"] != "abonament" else 0
+        if b["pay_method"] == "sold":
+            if self._user(driver_id)["wallet_c"] < extra_c + extra_fee:
+                raise MarketError("Nu ai destui bani în sold pentru prelungire.", 402)
+            self._move(driver_id, -(extra_c + extra_fee), f"prelungire {extra_min} min", bid, now)
+        elif b["pay_method"] == "abonament":
+            self._charge_extra(b, extra_c, f"prelungire {extra_min} min", now)
+        else:
+            # suma blocată pe card se înlocuiește cu una pentru noul total (autorizare nouă, cea veche se eliberează)
+            method_id = self._method_of(b)
+            self.pay.void(b["payment_id"], now)
+            pid = self.pay.authorize(driver_id, method_id, b["price_c"] + b["driver_fee_c"] + extra_c + extra_fee,
+                                     "rezervare prelungită", now, bid)
+            self.db.execute("UPDATE bookings SET payment_id=? WHERE id=?", (pid, bid))
+        self.db.execute("UPDATE bookings SET end_ts=?, price_c=price_c+?, driver_fee_c=driver_fee_c+? WHERE id=?",
+                        (new_end, extra_c if b["pay_method"] != "abonament" else 0, extra_fee, bid))
         self.db.commit()
         return self.booking_view(bid, driver_id, now)
 
@@ -591,10 +729,16 @@ class Market:
         rows = self.db.execute("SELECT * FROM bookings WHERE status='confirmed' AND start_ts<?",
                                (now - NOSHOW_AFTER_MIN * 60,)).fetchall()
         for b in rows:
+            if b["pay_method"] == "abonament":
+                # zi de abonament nefolosită: locul a fost ținut, gazda e plătită, scorul șoferului nu scade
+                self.db.execute("UPDATE bookings SET status='skipped' WHERE id=?", (b["id"],))
+                self._settle(b, 0, b["price_c"], "abonament (zi nefolosită)", now)
+                continue
             self.db.execute("UPDATE bookings SET status='no_show' WHERE id=?", (b["id"],))
-            self._move(b["host_id"], b["price_c"], "neprezentare (loc ținut liber)", b["id"], now)
+            self._settle(b, b["price_c"] + b["driver_fee_c"], b["price_c"], "neprezentare (loc ținut liber)", now)
             self.db.execute("UPDATE users SET d_noshow=d_noshow+1 WHERE id=?", (b["driver_id"],))
-        if rows:
+        renewed = self._renew_subscriptions(now)
+        if rows or renewed:
             self.db.commit()
         return len(rows)
 
@@ -610,15 +754,20 @@ class Market:
         if b["status"] == "active" and now > b["end_ts"] + trust.GRACE_MIN * 60:
             phase = "overdue"
         reviewed = bool(self.db.execute("SELECT 1 FROM reviews WHERE booking_id=? AND from_id=?", (bid, viewer)).fetchone())
+        # înainte de încheiere, comisionul gazdei e cel estimat; după, cel reținut efectiv
+        host_fee = b["host_fee_c"] if b["status"] not in ACTIVE else round((b["price_c"] + b["late_fee_c"]) * self.fees.host)
         out = {"id": b["id"], "role": role, "status": b["status"], "phase": phase,
                "start_ts": b["start_ts"], "end_ts": b["end_ts"], "leave_by_ts": b["end_ts"],
                "host_returns_ts": b["window_end_ts"], "buffer_min": b["buffer_min"],
                "price": b["price_c"] / 100, "late_fee": b["late_fee_c"] / 100, "late_min": round(b["late_min"]),
+               "driver_fee": b["driver_fee_c"] / 100, "total": (b["price_c"] + b["driver_fee_c"]) / 100,
+               "host_fee": host_fee / 100, "payout": (b["price_c"] + b["late_fee_c"] - host_fee) / 100,
+               "pay_method": b["pay_method"], "subscription_id": b["subscription_id"],
                "checkin_ts": b["checkin_ts"], "checkout_ts": b["checkout_ts"],
                "checkin_src": b["checkin_src"], "checkout_src": b["checkout_src"],
                "sensor": self.sensor_health(s["id"], now) if (b["status"] in ACTIVE or role == "host") else None,
                "can_review": b["status"] == "completed" and not reviewed,
-               "can_cancel": b["status"] == "confirmed",
+               "can_cancel": b["status"] == "confirmed" and (b["pay_method"] != "abonament" or role == "host"),
                "free_cancel": b["status"] == "confirmed" and b["start_ts"] - now >= FREE_CANCEL_MIN * 60,
                "spot": {"id": s["id"], "title": s["title"], "kind": s["kind"], "lat": lat, "lon": lon,
                         "address": s["address"] if reveal else self._area(s["address"]),
@@ -747,6 +896,195 @@ class Market:
             if wend is None or self.conflict(s["id"], now, now + min_minutes * 60):
                 continue
             lat, lon = fuzz(s["lat"], s["lon"], s["id"])
-            out.append({"id": s["id"], "lat": lat, "lon": lon, "price": s["price_c"] / 100, "kind": s["kind"],
+            out.append({"id": s["id"], "lat": lat, "lon": lon, "price": s["price_c"] / 100, "kind": s["kind"], "subs": bool(s["subs"]),
                         "until_ts": wend, "covered": bool(s["covered"]), "ev": bool(s["ev"])})
         return out
+
+    # ------------------------------------------------------------------ abonamente
+    def _sub_occurrences(self, spot, driver, days: list[int], start_min: int, end_min: int,
+                         period_start: float) -> tuple[list[tuple[float, float, float, int]], list[str]]:
+        """Zilele din perioada de 4 săptămâni în care locul e liber: (început, sfârșit, sfârșitul ferestrei, marjă).
+        Zilele ocupate deja sau în afara orarului gazdei sunt sărite și raportate."""
+        out, skipped = [], []
+        d0 = datetime.fromtimestamp(period_start, TZ).replace(hour=0, minute=0, second=0, microsecond=0)
+        for i in range(SUB_WEEKS * 7):
+            day = d0 + timedelta(days=i)
+            if day.weekday() not in days:
+                continue
+            a = (day + timedelta(minutes=start_min)).timestamp()
+            e = (day + timedelta(minutes=end_min)).timestamp()
+            res = self.check_bookable(spot, driver, a, e)
+            if isinstance(res, str):
+                skipped.append(f"{day:%d.%m}")
+                continue
+            out.append((a, e, res[0], res[1]))
+        return out, skipped
+
+    @staticmethod
+    def _hhmm(m: int) -> str:
+        return f"{m // 60:02d}:{m % 60:02d}"
+
+    def quote_subscription(self, driver_id: int, spot_id: int, days: list[int], start: str, end: str,
+                           now: float | None = None, period_start: float | None = None) -> dict:
+        """Prețul unui abonament pe 4 săptămâni: zilele libere × costul zilei (cu plafon), minus reducerea gazdei,
+        plafonat la 85% din chiria lunară mediană a unui loc 24/7 (altfel navetistul ar închiria direct)."""
+        now = now or time.time()
+        spot, driver = self._spot(spot_id), self._user(driver_id)
+        if not spot["subs"]:
+            raise MarketError("Gazda nu oferă abonamente pentru acest loc.", 409)
+        if spot["owner_id"] == driver_id:
+            raise MarketError("E locul tău.", 409)
+        if period_start is None and self.db.execute("SELECT 1 FROM subscriptions WHERE driver_id=? AND spot_id=? AND status='active'",
+                                                    (driver_id, spot_id)).fetchone():
+            raise MarketError("Ai deja un abonament activ la acest loc. Îl găsești la Rezervări.", 409)
+        try:
+            sh, sm = map(int, start.split(":"))
+            eh, em = map(int, end.split(":"))
+            days = sorted({int(d) for d in days})
+        except (ValueError, AttributeError, TypeError):
+            raise MarketError("Orar invalid.")
+        a, e = sh * 60 + sm, eh * 60 + em
+        if not days or any(d < 0 or d > 6 for d in days) or not (0 <= a < e <= 1440) or e - a < 60:
+            raise MarketError("Alege cel puțin o zi și cel puțin o oră pe zi.")
+        if period_start is None:
+            # perioada începe mâine, ca prima zi să nu fie deja pe jumătate trecută
+            period_start = (datetime.fromtimestamp(now, TZ).replace(hour=0, minute=0, second=0, microsecond=0)
+                            + timedelta(days=1)).timestamp()
+        occ, skipped = self._sub_occurrences(spot, driver, days, a, e, period_start)
+        if len(occ) < SUB_MIN_OCCURRENCES:
+            raise MarketError("Locul nu e liber în suficiente zile din următoarele 4 săptămâni pentru acest orar."
+                              + (f" Indisponibil: {', '.join(skipped[:6])}." if skipped else ""), 409)
+        per_day_c = self.pricing.charge_c(spot["price_c"], e - a)
+        gross_c = per_day_c * len(occ)
+        discounted = round(gross_c * (1 - spot["sub_discount"]))
+        # plafonul e pentru o lună întreagă de zile lucrătoare; cu mai puține zile, scade proporțional
+        cap = round(self.pricing.monthly_cap_c() * min(1.0, len(occ) / 20))
+        subtotal = min(discounted, cap)
+        split = self.fees.split(subtotal)
+        return {"spot_id": spot_id, "days": days, "start": start, "end": end, "occurrences": len(occ), "skipped": skipped,
+                "first_ts": occ[0][0], "period_start": period_start, "period_end": period_start + SUB_WEEKS * 7 * 86400,
+                "per_day": per_day_c / 100, "gross": gross_c / 100, "discount": spot["sub_discount"],
+                "capped": subtotal < discounted, "cap": cap / 100, **self.money(split),
+                "vs_hourly": round(gross_c * (1 + self.fees.driver)) / 100}
+
+    def subscribe(self, driver_id: int, spot_id: int, days: list[int], start: str, end: str, method_id: int | None = None,
+                  now: float | None = None) -> dict:
+        now = now or time.time()
+        if not self._user(driver_id)["plate"]:
+            raise MarketError("Adaugă numărul de înmatriculare în profil, ca gazda să-ți recunoască mașina.")
+        q = self.quote_subscription(driver_id, spot_id, days, start, end, now)
+        spot = self._spot(spot_id)
+        sh, sm = map(int, start.split(":"))
+        eh, em = map(int, end.split(":"))
+        cur = self.db.execute(
+            "INSERT INTO subscriptions (driver_id,spot_id,host_id,days,start_min,end_min,pay_method,method_id,status,"
+            "period_start,period_end,period_c,driver_fee_c,created) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            (driver_id, spot_id, spot["owner_id"], ",".join(map(str, q["days"])), sh * 60 + sm, eh * 60 + em,
+             "sold", method_id, "active", q["period_start"], q["period_end"], round(q["subtotal"] * 100),
+             round(q["driver_fee"] * 100), now))
+        sid = cur.lastrowid
+        try:
+            kind, pid = self._pay_in(driver_id, method_id, round(q["total"] * 100), "abonament (4 săptămâni)", now,
+                                     authorize=False)
+        except MarketError:
+            self.db.rollback()
+            raise
+        self.db.execute("UPDATE subscriptions SET pay_method=? WHERE id=?", (kind, sid))
+        if pid:
+            self.db.execute("UPDATE payments SET subscription_id=? WHERE id=?", (sid, pid))
+        self._create_sub_bookings(sid, now)
+        self.db.commit()
+        return self.subscription_view(sid, driver_id, now)
+
+    def _create_sub_bookings(self, sid: int, now: float) -> int:
+        sub = self.db.execute("SELECT * FROM subscriptions WHERE id=?", (sid,)).fetchone()
+        spot, driver = self._spot(sub["spot_id"]), self._user(sub["driver_id"])
+        days = [int(x) for x in sub["days"].split(",")]
+        occ, _ = self._sub_occurrences(spot, driver, days, sub["start_min"], sub["end_min"], sub["period_start"])
+        if not occ:
+            return 0
+        share = sub["period_c"] // len(occ)
+        rest = sub["period_c"] - share * len(occ)
+        for i, (a, e, wend, buffer) in enumerate(occ):
+            self.db.execute(
+                "INSERT INTO bookings (spot_id,driver_id,host_id,start_ts,end_ts,window_end_ts,buffer_min,status,price_c,created,"
+                "driver_fee_c,pay_method,subscription_id) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                (spot["id"], driver["id"], spot["owner_id"], a, e, wend, buffer, "confirmed",
+                 share + (rest if i == 0 else 0), now, 0, "abonament", sid))
+        return len(occ)
+
+    def _renew_subscriptions(self, now: float) -> int:
+        """Abonamentele active a căror perioadă s-a terminat se reînnoiesc: preț nou, plată nouă, zile noi rezervate."""
+        n = 0
+        for sub in self.db.execute("SELECT * FROM subscriptions WHERE status='active' AND period_end<=?", (now,)).fetchall():
+            days = [int(x) for x in sub["days"].split(",")]
+            try:
+                q = self.quote_subscription(sub["driver_id"], sub["spot_id"], days, self._hhmm(sub["start_min"]),
+                                            self._hhmm(sub["end_min"]), now, period_start=sub["period_end"])
+                _, pid = self._pay_in(sub["driver_id"], sub["method_id"], round(q["total"] * 100), "abonament (reînnoire)",
+                                      now, authorize=False)
+            except MarketError:
+                self.db.execute("UPDATE subscriptions SET status='ended' WHERE id=?", (sub["id"],))
+                continue
+            if pid:
+                self.db.execute("UPDATE payments SET subscription_id=? WHERE id=?", (sub["id"], pid))
+            self.db.execute("UPDATE subscriptions SET period_start=?, period_end=?, period_c=?, driver_fee_c=? WHERE id=?",
+                            (q["period_start"], q["period_end"], round(q["subtotal"] * 100), round(q["driver_fee"] * 100), sub["id"]))
+            self._create_sub_bookings(sub["id"], now)
+            n += 1
+        return n
+
+    def cancel_subscription(self, driver_id: int, sid: int, now: float | None = None) -> dict:
+        """Oprește reînnoirea. Zilele deja plătite din perioada curentă rămân rezervate."""
+        now = now or time.time()
+        sub = self.db.execute("SELECT * FROM subscriptions WHERE id=?", (sid,)).fetchone()
+        if not sub or sub["driver_id"] != driver_id:
+            raise MarketError("Abonament inexistent.", 404)
+        if sub["status"] != "active":
+            raise MarketError("Abonamentul nu mai e activ.", 409)
+        self.db.execute("UPDATE subscriptions SET status='cancelled', cancelled_at=? WHERE id=?", (now, sid))
+        self.db.commit()
+        return self.subscription_view(sid, driver_id, now)
+
+    def subscription_view(self, sid: int, viewer: int, now: float | None = None) -> dict:
+        now = now or time.time()
+        sub = self.db.execute("SELECT * FROM subscriptions WHERE id=?", (sid,)).fetchone()
+        if not sub or viewer not in (sub["driver_id"], sub["host_id"]):
+            raise MarketError("Abonament inexistent.", 404)
+        s = self._spot(sub["spot_id"])
+        role = "driver" if viewer == sub["driver_id"] else "host"
+        other = self._user(sub["host_id"] if role == "driver" else sub["driver_id"])
+        nxt = self.db.execute("SELECT id, start_ts FROM bookings WHERE subscription_id=? AND status IN ('confirmed','active') "
+                              "AND end_ts>? ORDER BY start_ts LIMIT 1", (sid, now)).fetchone()
+        left = self.db.execute("SELECT COUNT(*) FROM bookings WHERE subscription_id=? AND status IN ('confirmed','active') "
+                               "AND end_ts>?", (sid, now)).fetchone()[0]
+        host_fee = round(sub["period_c"] * self.fees.host)
+        return {"id": sid, "role": role, "status": sub["status"], "days": [int(x) for x in sub["days"].split(",")],
+                "start": self._hhmm(sub["start_min"]), "end": self._hhmm(sub["end_min"]),
+                "period_start": sub["period_start"], "period_end": sub["period_end"], "renews": sub["status"] == "active",
+                "price": sub["period_c"] / 100, "driver_fee": sub["driver_fee_c"] / 100,
+                "total": (sub["period_c"] + sub["driver_fee_c"]) / 100, "payout": (sub["period_c"] - host_fee) / 100,
+                "pay_method": sub["pay_method"], "next_booking_id": nxt["id"] if nxt else None,
+                "next_ts": nxt["start_ts"] if nxt else None, "days_left": left,
+                "spot": {"id": s["id"], "title": s["title"], "address": s["address"], "kind": s["kind"],
+                         "lat": s["lat"], "lon": s["lon"]},
+                "other": {"id": other["id"], "name": other["name"]},
+                "plate": other["plate"] if role == "host" else None}
+
+    def my_subscriptions(self, uid: int, now: float | None = None) -> dict:
+        now = now or time.time()
+        rows = self.db.execute("SELECT id FROM subscriptions WHERE (driver_id=? OR host_id=?) AND "
+                               "(status='active' OR period_end>?) ORDER BY created DESC", (uid, uid, now)).fetchall()
+        views = [self.subscription_view(r["id"], uid, now) for r in rows]
+        return {"as_driver": [v for v in views if v["role"] == "driver"], "as_host": [v for v in views if v["role"] == "host"]}
+
+    # ------------------------------------------------------------------ cifrele platformei
+    def platform_stats(self) -> dict:
+        b = self.db.execute("SELECT COUNT(*) n, COALESCE(SUM(price_c),0) gmv, COALESCE(SUM(driver_fee_c),0) df, "
+                            "COALESCE(SUM(host_fee_c),0) hf FROM bookings WHERE status IN ('completed','no_show','skipped') "
+                            "AND pay_method!='abonament'").fetchone()
+        s = self.db.execute("SELECT COUNT(*) n, COALESCE(SUM(period_c),0) p, COALESCE(SUM(driver_fee_c),0) df FROM subscriptions "
+                            "WHERE status='active'").fetchone()
+        return {"bookings": b["n"], "gmv": b["gmv"] / 100, "revenue": (b["df"] + b["hf"]) / 100,
+                "active_subscriptions": s["n"], "subscriptions_gmv": s["p"] / 100,
+                "subscriptions_revenue": round(s["df"] + s["p"] * self.fees.host) / 100}

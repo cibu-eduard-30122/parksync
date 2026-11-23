@@ -1,13 +1,13 @@
-// Adaugă sau editează un loc: unde e, când e liber, cât ceri și cine are voie să rezerve.
+// Adaugă sau editează un loc: unde e, când e liber, cât ceri (în intervalul recomandat) și cine are voie să rezerve.
 import { Ionicons } from '@expo/vector-icons';
 import { Stack, useLocalSearchParams, useRouter } from 'expo-router';
 import { useRef, useState } from 'react';
 import { Pressable, ScrollView, StyleSheet, View } from 'react-native';
 
 import { MapCanvas, type MapHandle } from '@/components/MapCanvas';
-import { Button, Card, Chip, errorText, Field, IconButton, Loading, Notice, Segmented, Stepper, success, T, tap, useLoad } from '@/components/ui';
+import { Button, Card, Chip, errorText, Field, IconButton, Loading, Notice, Press, Segmented, Stepper, success, T, tap, useLoad } from '@/components/ui';
 import { api, type MySpot, type Window } from '@/lib/api';
-import { credits, KIND_LABEL } from '@/lib/format';
+import { KIND_LABEL, lei } from '@/lib/format';
 import { useParkSync } from '@/lib/store';
 import { c, font, r, sp } from '@/lib/theme';
 
@@ -38,12 +38,21 @@ function SpotForm({ spot }: { spot?: MySpot }) {
   const [address, setAddress] = useState(spot?.address ?? '');
   const [kind, setKind] = useState(spot?.kind ?? 'curte');
   const [pos, setPos] = useState({ lat: spot?.lat ?? position.latitude, lon: spot?.lon ?? position.longitude });
-  const [price, setPrice] = useState(spot?.price ?? 4);
+  const [chosen, setPrice] = useState<number | null>(spot?.price ?? null);
   const [windows, setWindows] = useState<Window[]>(spot?.windows ?? [PRESETS[0].w]);
   const [minTrust, setMinTrust] = useState(spot?.min_trust ?? 0);
   const [covered, setCovered] = useState(spot?.covered ?? false);
   const [ev, setEv] = useState(spot?.ev ?? false);
   const [notes, setNotes] = useState(spot?.access_notes ?? '');
+  const [subs, setSubs] = useState(spot?.subs ?? true);
+  const [subDiscount, setSubDiscount] = useState(spot?.sub_discount ?? 0.4);
+  const [why, setWhy] = useState(false);
+  // intervalul permis depinde de locul de pe hartă: se recalculează când muți acul (rotunjit la ~50 m)
+  const key = `${pos.lat.toFixed(3)},${pos.lon.toFixed(3)}`;
+  const range = useLoad(() => (token ? api.priceRange(baseUrl, token, pos.lat, pos.lon) : Promise.resolve(null)), [baseUrl, token, key]);
+  const rg = range.data;
+  // loc nou: pornim de la recomandare; dacă muți acul, prețul ales rămâne, dar e adus în noul interval
+  const price = rg ? Math.min(rg.max, Math.max(rg.min, chosen ?? rg.recommended)) : chosen ?? 0;
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
 
@@ -58,7 +67,8 @@ function SpotForm({ spot }: { spot?: MySpot }) {
     if (!token) return router.push('/auth');
     setBusy(true);
     setErr(null);
-    const body = { title, address, kind, lat: pos.lat, lon: pos.lon, price, windows, covered, ev, min_trust: minTrust, access_notes: notes };
+    const body = { title, address, kind, lat: pos.lat, lon: pos.lon, price, windows, covered, ev, min_trust: minTrust, access_notes: notes,
+      subs, sub_discount: subDiscount };
     try {
       if (spot) await api.updateSpot(baseUrl, token, spot.id, body);
       else await api.createSpot(baseUrl, token, body);
@@ -139,10 +149,55 @@ function SpotForm({ spot }: { spot?: MySpot }) {
 
       <View style={{ gap: sp(2.5) }}>
         <T v="label">Preț pe oră</T>
-        <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
-          <T v="sub" style={{ flex: 1 }}>În centru se cer de obicei 5–7 credite, în cartiere 2–4.</T>
-          <Stepper value={price} min={0} max={20} step={0.5} format={(v) => credits(v)} onChange={setPrice} />
+        {rg ? (
+          <Card style={{ gap: sp(3) }}>
+            <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
+              <View style={{ gap: 2 }}>
+                <T v="sub">Tu alegi, între {lei(rg.min)} și {lei(rg.max)}</T>
+                <T v="sub" color={c.brand}>Recomandat acum: {lei(rg.recommended)}</T>
+              </View>
+              <Stepper value={price} min={rg.min} max={rg.max} step={0.5} format={(v) => lei(v)} onChange={setPrice} />
+            </View>
+            <RangeBar min={rg.min} max={rg.max} value={price} rec={rg.recommended} />
+            {price !== rg.recommended ? <Chip label={`Folosește ${lei(rg.recommended)}`} icon="sparkles" onPress={() => setPrice(rg.recommended)} /> : null}
+            <T v="sub">
+              Ca exemplu, 8 ore pe zi în 20 de zile lucrătoare îți aduc ~{lei(price * rg.day_cap_hours * 20 * (1 - rg.fees.host))} pe lună,
+              după comisionul ParkSync de {Math.round(rg.fees.host * 100)}%. Peste {rg.day_cap_hours} ore, șoferul plătește cel mult {rg.day_cap_hours} ore.
+            </T>
+            <Press onPress={() => setWhy(!why)} label="De ce acest interval" style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+              <Ionicons name={why ? 'chevron-up' : 'chevron-down'} size={16} color={c.brand} />
+              <T v="strong" color={c.brand}>De ce acest interval</T>
+            </Press>
+            {why ? (
+              <View style={{ gap: 6 }}>
+                {rg.why.map((x) => (
+                  <View key={x} style={{ flexDirection: 'row', gap: 8 }}>
+                    <T v="sub" color={c.brand}>•</T>
+                    <T v="sub" style={{ flex: 1 }}>{x}</T>
+                  </View>
+                ))}
+                <T v="sub" color={c.faint}>Tarife publice 2026 din surse oficiale (Primăria Cluj-Napoca, presa locală).</T>
+              </View>
+            ) : null}
+          </Card>
+        ) : range.error ? <Notice tone="warn" text={range.error} /> : <Loading />}
+      </View>
+
+      <View style={{ gap: sp(2.5) }}>
+        <T v="label">Abonamente</T>
+        <View style={s.chips}>
+          <Chip label="Accept abonamente lunare" icon="repeat" active={subs} onPress={() => setSubs(!subs)} />
         </View>
+        {subs ? (
+          <>
+            <Segmented value={subDiscount} onChange={setSubDiscount}
+              options={[{ value: 0.3, label: '−30%' }, { value: 0.4, label: '−40%' }, { value: 0.5, label: '−50%' }]} />
+            <T v="sub">
+              Navetiștii își iau locul în aceleași zile și ore, plătit în avans la 4 săptămâni. Câștigi mai puțin pe oră,
+              dar ai venit sigur. Dacă într-o zi nu vin, ești plătit oricum.
+            </T>
+          </>
+        ) : <T v="sub">Locul se poate rezerva doar la bucată.</T>}
       </View>
 
       <View style={{ gap: sp(2.5) }}>
@@ -163,12 +218,32 @@ function SpotForm({ spot }: { spot?: MySpot }) {
         style={{ height: 96, paddingTop: 14, textAlignVertical: 'top', fontFamily: font.medium }} hint="Vizibile doar după rezervare." />
 
       {err ? <Notice text={err} /> : null}
-      <Button label={spot ? 'Salvează modificările' : 'Publică locul'} icon="checkmark" loading={busy} onPress={save} />
+      <Button label={spot ? 'Salvează modificările' : 'Publică locul'} icon="checkmark" loading={busy} disabled={!rg} onPress={save} />
     </ScrollView>
   );
 }
 
+/** Intervalul permis ca o bară: unde e prețul tău și unde e recomandarea. */
+function RangeBar({ min, max, value, rec }: { min: number; max: number; value: number; rec: number }) {
+  const at = (v: number) => `${max > min ? ((v - min) / (max - min)) * 100 : 50}%` as const;
+  return (
+    <View style={{ gap: 4 }}>
+      <View style={s.bar}>
+        <View style={[s.barFill, { width: at(value) }]} />
+        <View style={[s.rec, { left: at(rec) }]} />
+      </View>
+      <View style={{ flexDirection: 'row', justifyContent: 'space-between' }}>
+        <T v="sub" color={c.faint}>{lei(min)}</T>
+        <T v="sub" color={c.faint}>{lei(max)}</T>
+      </View>
+    </View>
+  );
+}
+
 const s = StyleSheet.create({
+  bar: { height: 8, borderRadius: 4, backgroundColor: c.sunken, overflow: 'visible', justifyContent: 'center' },
+  barFill: { position: 'absolute', left: 0, top: 0, bottom: 0, borderRadius: 4, backgroundColor: c.brand },
+  rec: { position: 'absolute', width: 4, height: 16, marginLeft: -2, borderRadius: 2, backgroundColor: c.time },
   wrap: { padding: sp(4), gap: sp(6), paddingBottom: sp(14), maxWidth: 640, width: '100%', alignSelf: 'center' },
   chips: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
   mapWrap: { borderRadius: 18, overflow: 'hidden', borderWidth: 1, borderColor: c.line },

@@ -16,6 +16,7 @@ from . import trust
 from .common import DATA, T_ENROLL, T_SIM_CAR
 from .market import TZ, Market, MarketError, haversine_m
 from .matching import rank
+from .payments import PaymentError
 from .search import PlaceSearch, hood_of  # noqa: F401  (hood_of e folosit și de backend.py)
 from parksync_sim.sim import occupancy_target
 
@@ -59,6 +60,8 @@ class SpotIn(BaseModel):
     ev: bool = False
     min_trust: int = 0
     access_notes: str = ""
+    subs: bool = True
+    sub_discount: float = Field(0.4, ge=0, le=0.6)
 
 
 class SpotPatch(BaseModel):
@@ -74,6 +77,8 @@ class SpotPatch(BaseModel):
     min_trust: int | None = None
     access_notes: str | None = None
     active: bool | None = None
+    subs: bool | None = None
+    sub_discount: float | None = Field(None, ge=0, le=0.6)
 
 
 class MatchIn(BaseModel):
@@ -91,6 +96,20 @@ class BookIn(BaseModel):
     spot_id: int
     start_ts: float
     duration_min: int = Field(..., ge=30, le=720)
+    method_id: int | None = None          # None = din sold
+
+
+class MethodIn(BaseModel):
+    kind: str                             # card | google_pay | apple_pay
+    brand: str = "visa"                   # doar pentru cardurile de test
+
+
+class SubIn(BaseModel):
+    spot_id: int
+    days: list[int]
+    start: str
+    end: str
+    method_id: int | None = None
 
 
 class ExtendIn(BaseModel):
@@ -128,6 +147,17 @@ def build_router(market: Market, state, demo: bool = True) -> APIRouter:
 
     def public_lots() -> list[dict]:
         return [state.lot_full(k) for k in state.reg_lots]
+
+    def public_occ(lat: float, lon: float, radius_m: float = 700) -> float | None:
+        """Ocuparea medie, acum, a parcărilor publice cu senzori din jurul unui punct (None dacă nu e niciuna live)."""
+        occ = [1 - l["free"] / l["cap"] for l in public_lots()
+               if l.get("live") and l.get("cap") and haversine_m(lat, lon, l["lat"], l["lon"]) <= radius_m]
+        return sum(occ) / len(occ) if occ else None
+
+    def supply_near(lat: float, lon: float, radius_m: float = 800) -> int:
+        d = radius_m / 110_540
+        return market.db.execute("SELECT COUNT(*) FROM spots WHERE active=1 AND lat BETWEEN ? AND ? AND lon BETWEEN ? AND ?",
+                                 (lat - d, lat + d, lon - d * 1.45, lon + d * 1.45)).fetchone()[0]
 
     def drift_for(lead_s: float):
         sim_now = state.clock.now()
@@ -173,6 +203,58 @@ def build_router(market: Market, state, demo: bool = True) -> APIRouter:
         return {"balance": market.user_public(uid, private=True)["wallet"], "history": market.wallet_history(uid)}
 
     # ---- căutare
+    @r.get("/me/methods")
+    async def methods(authorization: str | None = Header(None)):
+        return market.pay.methods(auth(authorization))
+
+    @r.post("/me/methods")
+    async def method_add(body: MethodIn, authorization: str | None = Header(None)):
+        return market.pay.add_method(auth(authorization), body.kind, body.brand)
+
+    @r.post("/me/methods/{mid}/default")
+    async def method_default(mid: int, authorization: str | None = Header(None)):
+        return market.pay.set_default(auth(authorization), mid)
+
+    @r.delete("/me/methods/{mid}")
+    async def method_remove(mid: int, authorization: str | None = Header(None)):
+        return market.pay.remove_method(auth(authorization), mid)
+
+    @r.get("/me/payments")
+    async def payments(authorization: str | None = Header(None)):
+        return market.pay.history(auth(authorization))
+
+    @r.post("/me/payout")
+    async def payout(authorization: str | None = Header(None)):
+        return market.payout(auth(authorization))
+
+    @r.get("/pricing/range")
+    async def pricing_range(lat: float, lon: float, authorization: str | None = Header(None)):
+        """Intervalul permis și prețul recomandat pentru un loc, cu motivele lui (pentru formularul gazdei)."""
+        auth(authorization)
+        now = time.time()
+        return market.pricing.recommend(lat, lon, public_occ=public_occ(lat, lon), supply=supply_near(lat, lon), now=now)
+
+    @r.get("/platform/stats")
+    async def platform_stats():
+        return market.platform_stats()
+
+    # ---- abonamente
+    @r.post("/subscriptions/quote")
+    async def sub_quote(body: SubIn, authorization: str | None = Header(None)):
+        return market.quote_subscription(auth(authorization), body.spot_id, body.days, body.start, body.end)
+
+    @r.post("/subscriptions")
+    async def sub_create(body: SubIn, authorization: str | None = Header(None)):
+        return market.subscribe(auth(authorization), body.spot_id, body.days, body.start, body.end, body.method_id)
+
+    @r.get("/subscriptions")
+    async def subs_mine(authorization: str | None = Header(None)):
+        return market.my_subscriptions(auth(authorization))
+
+    @r.post("/subscriptions/{sid}/cancel")
+    async def sub_cancel(sid: int, authorization: str | None = Header(None)):
+        return market.cancel_subscription(auth(authorization), sid)
+
     @r.get("/places")
     async def search_places(q: str = "", lat: float | None = None, lon: float | None = None, limit: int = 8):
         return finder.search(q, lat, lon, max(1, min(limit, 20)))
@@ -184,6 +266,12 @@ def build_router(market: Market, state, demo: bool = True) -> APIRouter:
         start = max(body.start_ts or now, now)
         opts = rank(market, uid, (body.lat, body.lon), start, body.duration_min, public_lots(), body.priority,
                     body.max_walk_min, body.covered, body.ev, drift_for(start - now))
+        market.pricing.log_search(body.lat, body.lon, now)
+        for o in opts:
+            if o["type"] == "private":
+                _, _, ref = market.pricing.bounds(o["lat"], o["lon"])
+                market.pricing.record(o["lat"], o["lon"], o["price_hour"], ref["short_h"], booked=False)
+        market.db.commit()
         buffer = trust.required_buffer_min(market.driver_stats(market._user(uid))) if uid else trust.required_buffer_min(trust.DriverStats())
         return {"start_ts": start, "end_ts": start + body.duration_min * 60, "options": opts, "your_buffer_min": buffer,
                 "private_count": sum(o["type"] == "private" for o in opts)}
@@ -222,7 +310,9 @@ def build_router(market: Market, state, demo: bool = True) -> APIRouter:
         start = max(start_ts or now, now)
         end = start + duration_min * 60
         spot = market._spot(spot_id)
-        quote = {"start_ts": start, "end_ts": end, "price": round(spot["price_c"] / 100 * duration_min / 60, 2)}
+        split = market.money(market.quote_c(spot["price_c"], duration_min))
+        quote = {"start_ts": start, "end_ts": end, "price": split["subtotal"], "service_fee": split["driver_fee"],
+                 "total": split["total"], "capped": duration_min / 60 > market.pricing.day_cap_hours}
         if uid is None:
             quote |= {"ok": False, "reason": "Autentifică-te ca să rezervi."}
         else:
@@ -242,7 +332,8 @@ def build_router(market: Market, state, demo: bool = True) -> APIRouter:
     # ---- rezervări
     @r.post("/bookings")
     async def book(body: BookIn, authorization: str | None = Header(None)):
-        return market.book(auth(authorization), body.spot_id, body.start_ts, body.start_ts + body.duration_min * 60)
+        return market.book(auth(authorization), body.spot_id, body.start_ts, body.start_ts + body.duration_min * 60,
+                           method_id=body.method_id)
 
     @r.get("/bookings")
     async def bookings(authorization: str | None = Header(None)):
@@ -289,7 +380,7 @@ def build_router(market: Market, state, demo: bool = True) -> APIRouter:
     return r
 
 
-async def market_error_handler(request: Request, exc: MarketError):
+async def market_error_handler(request: Request, exc: MarketError | PaymentError):
     return JSONResponse({"error": exc.message}, status_code=exc.code)
 
 
@@ -316,6 +407,7 @@ def seed_demo(market: Market, n_hosts: int = 160, seed: int = 21, now: float | N
         # baze de date generate cu o versiune mai veche: titlurile demo foloseau „·” ca separator
         market.db.execute("UPDATE spots SET title = REPLACE(REPLACE(title, 'Locul meu · ', 'Locul meu din '), ' · ', ' în ') "
                           "WHERE title LIKE '% · %'")
+        _upgrade_demo(market)
         market.db.commit()
         return False
     now = now or time.time()
@@ -353,11 +445,12 @@ def seed_demo(market: Market, n_hosts: int = 160, seed: int = 21, now: float | N
         else:
             win = [{"days": list(range(7)), "start": "13:30", "end": "22:30"}]
         hood = hood_of(lat, lon)
-        d_km = math.hypot((lat - 46.770) * 110.54, (lon - 23.5895) * 76.2)
-        price = round(max(1.5, 7.5 - 1.6 * d_km + rng.uniform(-1, 1)) * 2) / 2
+        lo, hi, _ = market.pricing.bounds(lat, lon, market.pricing.typical_time(win))
+        price = round((lo + (hi - lo) * rng.uniform(0.3, 0.95)) * 2) / 2        # gazdele aleg în intervalul permis
         s = market.create_spot(u["id"], f"{KIND_TITLE[kind]} în {hood}", f"Zona {hood} {rng.randint(1, 60)}, Cluj-Napoca", lat, lon,
                                kind, price, win, covered=kind in ("garaj", "subteran"), ev=rng.random() < 0.08,
-                               min_trust=rng.choices([0, 55, 70], [0.72, 0.2, 0.08])[0], access_notes=NOTES[kind], now=now - 86400 * 20)
+                               min_trust=rng.choices([0, 55, 70], [0.72, 0.2, 0.08])[0], access_notes=NOTES[kind],
+                               subs=rng.random() < 0.8, sub_discount=rng.choice([0.3, 0.4, 0.4, 0.5]), now=now - 86400 * 20)
         spot_ids.append(s["id"])
     # câțiva șoferi cu istoric, ca recenziile să aibă autori
     drivers = []
@@ -372,13 +465,35 @@ def seed_demo(market: Market, n_hosts: int = 160, seed: int = 21, now: float | N
     demo = market.register("Alex Demo", DEMO_EMAIL, None, plate="CJ10PSY", now=now - 86400 * 45)
     market.db.execute("UPDATE users SET v_email=1, v_plate=1, d_done=6, d_late=1, d_late_min=9, "
                       "d_rating_sum=24, d_rating_n=5 WHERE id=?", (demo["id"],))
-    market._move(demo["id"], 3000, "credite de bun venit", None, now - 86400 * 44)   # prin registru, ca soldul să se lege
+    market._move(demo["id"], 4000, "sold demo", None, now - 86400 * 44)   # prin registru, ca soldul să se lege
     market.db.commit()
-    market.create_spot(demo["id"], "Locul meu din Zorilor", "Strada Observatorului 34, Cluj-Napoca", 46.7556, 23.5873, "bloc", 4,
+    market.create_spot(demo["id"], "Locul meu din Zorilor", "Strada Observatorului 34, Cluj-Napoca", 46.7556, 23.5873, "bloc", 2,
                        [{"days": [0, 1, 2, 3, 4], "start": "08:30", "end": "17:30"}], min_trust=55,
                        access_notes="Locul 12, în spatele blocului, lângă centrala termică.", now=now - 86400 * 30)
     _seed_demo_bookings(market, rng, demo["id"], drivers, now)
+    _upgrade_demo(market, now)
+    market.db.commit()
     return True
+
+
+def _upgrade_demo(market: Market, now: float | None = None):
+    """Contul demo are un card de test, Google Pay și un abonament la un loc din centru (și pe baze mai vechi)."""
+    now = now or time.time()
+    demo = market.db.execute("SELECT id FROM users WHERE email=?", (DEMO_EMAIL,)).fetchone()
+    if not demo or market.pay.methods(demo["id"]):
+        return
+    card = market.pay.add_method(demo["id"], "card", "visa", now=now)
+    market.pay.add_method(demo["id"], "google_pay", now=now)
+    spots = market.db.execute(
+        "SELECT s.id FROM spots s JOIN windows w ON w.spot_id=s.id WHERE s.subs=1 AND s.min_trust=0 AND s.owner_id!=? "
+        "AND w.weekday=0 AND w.start_min<=480 AND w.end_min>=1050 ORDER BY (s.lat-46.7700)*(s.lat-46.7700)+"
+        "(s.lon-23.5895)*(s.lon-23.5895)*0.48 LIMIT 8", (demo["id"],)).fetchall()
+    for r in spots:
+        try:
+            market.subscribe(demo["id"], r["id"], [0, 1, 2, 3, 4], "08:00", "16:00", method_id=card["id"], now=now)
+            return
+        except MarketError:
+            continue
 
 
 def _past_slot(market: Market, spot_id: int, days_ago: int, rng) -> tuple[float, float] | None:

@@ -1,4 +1,4 @@
-"""Teste pentru piața de locuri private: conturi, orar, marja de încredere, rezervări, credite, potrivire."""
+"""Teste pentru piața de locuri private: conturi, orar, marja de încredere, rezervări, plăți în lei, abonamente, potrivire."""
 from datetime import datetime, timedelta
 
 import pytest
@@ -9,6 +9,7 @@ from parksync_live.matching import rank, value_of_time
 from parksync_live.trust import DriverStats
 
 UNIRII = (46.7694, 23.5899)
+SPOT = (46.7700, 23.5930)          # zona I: intervalul permis e 3,00-6,50 lei/oră
 
 
 def monday(hour: int, minute: int = 0) -> float:
@@ -20,10 +21,18 @@ def setup(price=4.0, min_trust=0, windows=None):
     m = Market()
     host = m.register("Ana Gazdă", "ana@test.local", None, now=monday(6))
     driver = m.register("Dan Șofer", "dan@test.local", None, plate="CJ 01 TST", now=monday(6))
-    spot = m.create_spot(host["id"], "Curte Dorobanților", "Calea Dorobanților 14", 46.7712, 23.5990, "curte", price,
+    spot = m.create_spot(host["id"], "Curte Dorobanților", "Calea Dorobanților 14", *SPOT, "curte", price,
                          windows or [{"days": [0, 1, 2, 3, 4], "start": "08:00", "end": "17:00"}],
                          min_trust=min_trust, access_notes="Poarta verde, cod 1234", now=monday(6))
     return m, host["id"], driver["id"], spot["id"]
+
+
+def topup(m, uid, lei):
+    m._move(uid, round(lei * 100), "alimentare (test)", None, monday(6))
+
+
+def wallet(m, uid):
+    return m.user_public(uid, True)["wallet"]
 
 
 # ---------------------------------------------------------------- încredere
@@ -98,10 +107,10 @@ def test_exact_address_only_after_booking():
     m, host, driver, spot = setup()
     before = m.spot_view(spot, viewer=driver, now=monday(9))
     assert not before["exact"] and before["access_notes"] is None and "14" not in before["address"]
-    assert (before["lat"], before["lon"]) != (46.7712, 23.5990)
+    assert (before["lat"], before["lon"]) != SPOT
     m.book(driver, spot, monday(10), monday(12), now=monday(9))
     after = m.spot_view(spot, viewer=driver, now=monday(9))
-    assert after["exact"] and after["access_notes"] == "Poarta verde, cod 1234" and after["lat"] == 46.7712
+    assert after["exact"] and after["access_notes"] == "Poarta verde, cod 1234" and after["lat"] == SPOT[0]
     assert m.spot_view(spot, viewer=host)["mine"]
 
 
@@ -118,6 +127,7 @@ def test_new_driver_needs_buffer_before_host_returns():
 def test_proven_driver_can_stay_closer_to_the_end():
     m, _, driver, spot = setup()
     m.db.execute("UPDATE users SET d_done=20 WHERE id=?", (driver,))
+    topup(m, driver, 10)
     b = m.book(driver, spot, monday(14), monday(16, 45), now=monday(9))
     assert b["buffer_min"] <= 10
 
@@ -150,45 +160,73 @@ def test_host_minimum_trust_and_missing_plate():
     assert "înmatriculare" in e.value.message
 
 
-def test_credits_flow_on_time_checkout():
+def test_card_payment_is_authorized_then_captured_with_fees():
     m, host, driver, spot = setup(price=4.0)
-    b = m.book(driver, spot, monday(10), monday(12), now=monday(9))
-    assert b["price"] == 8.0 and m.user_public(driver, True)["wallet"] == 22.0
+    card = m.pay.add_method(driver, "card", "visa")
+    b = m.book(driver, spot, monday(10), monday(12), now=monday(9), method_id=card["id"])
+    # 2 h x 4 lei = 8 lei; taxa de serviciu 7% = 0,56; gazda primește 8 - 10% = 7,20
+    assert (b["price"], b["driver_fee"], b["total"], b["payout"]) == (8.0, 0.56, 8.56, 7.2) and b["pay_method"] == "card"
+    pay = m.pay.history(driver)[0]
+    assert pay["status"] == "authorized" and pay["authorized"] == 8.56 and pay["captured"] == 0
+    assert wallet(m, driver) == 10.0                                    # soldul nu e atins
     with pytest.raises(MarketError):
-        m.checkin(driver, b["id"], now=monday(9, 30))                # prea devreme
+        m.checkin(driver, b["id"], now=monday(9, 30))                   # prea devreme
     m.checkin(driver, b["id"], now=monday(9, 55))
     done = m.checkout(driver, b["id"], now=monday(11, 58))
     assert done["status"] == "completed" and done["late_fee"] == 0
-    assert m.user_public(host, True)["wallet"] == 38.0
+    assert m.pay.history(driver)[0]["status"] == "captured" and m.pay.history(driver)[0]["captured"] == 8.56
+    assert wallet(m, host) == 10.0 + 7.2
     assert m.user_public(driver, True)["trust"]["on_time_pct"] == 100
+    assert m.platform_stats()["revenue"] == 0.56 + 0.80
 
 
-def test_late_checkout_costs_credits_and_trust():
+def test_day_cap_long_stays_cost_at_most_six_hours():
+    m, _, driver, spot = setup(price=4.0)
+    topup(m, driver, 50)
+    b = m.book(driver, spot, monday(8), monday(16), now=monday(7))      # 8 ore, plătește 6
+    assert b["price"] == 24.0 and b["total"] == 25.68
+
+
+def test_late_checkout_costs_money_and_trust():
     m, host, driver, spot = setup(price=6.0)
+    topup(m, driver, 20)
     before = m.user_public(driver)["driver_score"]
-    b = m.book(driver, spot, monday(10), monday(11), now=monday(9))
+    b = m.book(driver, spot, monday(10), monday(11), now=monday(9))     # din sold: 6 + 0,42
+    assert wallet(m, driver) == 30 - 6.42
     m.checkin(driver, b["id"], now=monday(10))
     assert m.booking_view(b["id"], driver, now=monday(11, 20))["phase"] == "overdue"
-    done = m.checkout(driver, b["id"], now=monday(11, 30))            # 30 min întârziere -> taxă dublă: 6 credite
+    done = m.checkout(driver, b["id"], now=monday(11, 30))              # 30 min peste: dublul prețului, 6 lei
     assert done["late_min"] == 30 and done["late_fee"] == 6.0
-    assert m.user_public(driver, True)["wallet"] == 30 - 6 - 6
-    assert m.user_public(host, True)["wallet"] == 30 + 6 + 6
+    assert wallet(m, driver) == pytest.approx(30 - 6.42 - 6)
+    assert wallet(m, host) == pytest.approx(10 + 5.4 + 5.4)            # ambele sume minus comisionul de 10%
     after = m.user_public(driver, True)
     assert after["driver_score"] < before and after["trust"]["buffer_min"] > 40
 
 
+def test_late_depasire_is_charged_to_the_same_card():
+    m, _, driver, spot = setup(price=6.0)
+    card = m.pay.add_method(driver, "google_pay")
+    b = m.book(driver, spot, monday(10), monday(11), now=monday(9), method_id=card["id"])
+    m.checkin(driver, b["id"], now=monday(10))
+    m.checkout(driver, b["id"], now=monday(11, 30))
+    hist = m.pay.history(driver)
+    assert [h["purpose"].split(" ")[0] for h in hist] == ["depășire", "rezervare"]
+    assert hist[0]["captured"] == 6.0 and hist[0]["method"] == "Google Pay" and hist[1]["captured"] == 6.42
+
+
 def test_cancellation_policy_and_no_show():
     m, host, driver, spot = setup(price=4.0)
+    topup(m, driver, 20)
     b1 = m.book(driver, spot, monday(10), monday(12), now=monday(8))
     assert b1["free_cancel"]
     m.cancel(driver, b1["id"], now=monday(9))                          # cu o oră înainte: gratuit
-    assert m.user_public(driver, True)["wallet"] == 30.0
+    assert wallet(m, driver) == 30.0
     b2 = m.book(driver, spot, monday(10), monday(12), now=monday(9))
     m.cancel(driver, b2["id"], now=monday(9, 50))                      # cu 10 min înainte: jumătate la gazdă
-    assert m.user_public(driver, True)["wallet"] == 26.0 and m.user_public(host, True)["wallet"] == 34.0
+    assert wallet(m, driver) == pytest.approx(30 - 4.28) and wallet(m, host) == pytest.approx(10 + 3.6)
     b3 = m.book(driver, spot, monday(13), monday(14), now=monday(12))
     m.cancel(host, b3["id"], now=monday(12, 30))                       # gazda anulează: restituire completă
-    assert m.user_public(driver, True)["wallet"] == 26.0
+    assert wallet(m, driver) == pytest.approx(30 - 4.28)
     assert m.db.execute("SELECT h_cancel FROM users WHERE id=?", (host,)).fetchone()[0] == 1
     b4 = m.book(driver, spot, monday(14), monday(15), now=monday(13))
     assert m.sweep(now=monday(14, 20)) == 0 and m.sweep(now=monday(14, 31)) == 1
@@ -198,9 +236,13 @@ def test_cancellation_policy_and_no_show():
 
 def test_extend_respects_host_return_and_next_booking():
     m, _, driver, spot = setup()
+    card = m.pay.add_method(driver, "card")
     m.db.execute("UPDATE users SET d_done=20 WHERE id=?", (driver,))    # marjă 10 min
-    b = m.book(driver, spot, monday(15), monday(16), now=monday(9))
-    assert m.extend(driver, b["id"], 30, now=monday(15, 30))["end_ts"] == monday(16, 30)
+    b = m.book(driver, spot, monday(15), monday(16), now=monday(9), method_id=card["id"])
+    ext = m.extend(driver, b["id"], 30, now=monday(15, 30))
+    assert ext["end_ts"] == monday(16, 30) and ext["total"] == 6.42
+    auths = [h for h in m.pay.history(driver) if h["status"] == "authorized"]
+    assert len(auths) == 1 and auths[0]["authorized"] == 6.42              # suma blocată a fost înlocuită
     with pytest.raises(MarketError) as e:
         m.extend(driver, b["id"], 30, now=monday(15, 40))               # 17:00 + marjă > întoarcerea gazdei
     assert "16:50" in e.value.message
@@ -227,7 +269,7 @@ def _spots_for_matching():
     h = m.register("Gazdă", "h@test.local", None, now=monday(6))["id"]
     d = m.register("Șofer", "d@test.local", None, plate="CJ01ABC", now=monday(6))["id"]
     w = [{"days": [0, 1, 2, 3, 4], "start": "08:00", "end": "18:00"}]
-    near = m.create_spot(h, "Aproape și scump", "Str. Memorandumului 5", 46.7697, 23.5880, "curte", 12, w, now=monday(6))["id"]
+    near = m.create_spot(h, "Aproape și scump", "Str. Memorandumului 5", 46.7697, 23.5880, "curte", 6.5, w, now=monday(6))["id"]
     far = m.create_spot(h, "Departe și ieftin", "Str. Horea 40", 46.7755, 23.5880, "curte", 1, w, now=monday(6))["id"]
     return m, d, near, far
 
@@ -235,6 +277,7 @@ def _spots_for_matching():
 def test_priority_slider_changes_the_winner():
     m, d, near, far = _spots_for_matching()
     close = rank(m, d, UNIRII, monday(10), 120, priority=1.0, max_walk_min=20)
+    assert close[0]["price_total"] == 13.91 and close[0]["service_fee"] == 0.91          # 2 h x 6,50 + 7%
     cheap = rank(m, d, UNIRII, monday(10), 120, priority=0.0, max_walk_min=20)
     assert close[0]["id"] == near and cheap[0]["id"] == far
     assert value_of_time(1.0) == pytest.approx(10 * value_of_time(0.0))
@@ -244,6 +287,7 @@ def test_priority_slider_changes_the_winner():
 def test_matching_filters_unbookable_and_respects_walk_limit():
     m, d, near, far = _spots_for_matching()
     assert [o["id"] for o in rank(m, d, UNIRII, monday(10), 120, max_walk_min=5)] == [near]     # celălalt e prea departe
+    topup(m, d, 20)
     m.book(d, near, monday(10), monday(12), now=monday(9))
     other = m.register("Alt", "alt@test.local", None, plate="CJ09ALT", now=monday(6))["id"]
     assert near not in [o["id"] for o in rank(m, other, UNIRII, monday(11), 60, max_walk_min=20)]
@@ -302,7 +346,7 @@ def test_sensor_checks_in_and_out_and_measures_lateness():
     assert m.sensor_event(sid, False, monday(11, 20)) == "checkout"           # pleacă cu 20 min întârziere
     done = m.booking_view(b["id"], driver, now=monday(11, 30))
     assert done["status"] == "completed" and done["checkout_src"] == "senzor" and done["late_min"] == 20
-    assert done["late_fee"] == 4.0                                            # 20 min x 6 cr/h x 2
+    assert done["late_fee"] == 4.0                                            # 20 min x 6 lei/h x 2
     kinds = [e["kind"] for e in m.spot_events(spot)]
     assert kinds == ["plecare", "sosire"] and "20 min" in m.spot_events(spot)[0]["text"]
 
@@ -351,3 +395,110 @@ def test_late_or_unknown_sensor_messages_are_ignored():
     m.sensor_event(sid, False, monday(10, 5))
     assert m.sensor_event(sid, True, monday(10)) is None                      # citire mai veche decât ultima
     assert m.sensor_health(spot, now=monday(10, 6))["occupied"] is False
+
+
+# ---------------------------------------------------------------- prețuri
+def test_price_must_stay_inside_the_market_range():
+    m, host, _, spot = setup()
+    with pytest.raises(MarketError) as e:                                     # zona I: maximum 6,50 lei/oră
+        m.update_spot(host, spot, price=7)
+    assert "3.00" in e.value.message and "6.50" in e.value.message
+    w = [{"days": [0, 1, 2, 3, 4], "start": "08:00", "end": "17:00"}]
+    with pytest.raises(MarketError):                                          # Mănăștur: reperul e un parking de 3 lei
+        m.create_spot(host, "Curte Mănăștur", "Str. Primăverii 3", 46.7560, 23.5520, "curte", 3, w)
+    assert m.create_spot(host, "Curte Mănăștur", "Str. Primăverii 3", 46.7560, 23.5520, "curte", 1.5, w)["price"] == 1.5
+
+
+def test_recommendation_explains_itself_and_learns_from_bookings():
+    m = Market()
+    r = m.pricing.recommend(*SPOT)
+    assert r["min"] <= r["recommended"] <= r["max"] == 6.5 and r["reference"]["name"] == "stradal zona I"
+    assert any("7%" in w for w in r["why"])
+    # piața arată că locurile ieftine se rezervă, cele scumpe nu: recomandarea coboară
+    for _ in range(60):
+        m.pricing.record(*SPOT, 3.0, 8.0, booked=False)
+        m.pricing.record(*SPOT, 3.0, 8.0, booked=True)
+        m.pricing.record(*SPOT, 6.5, 8.0, booked=False)
+    learned = m.pricing.recommend(*SPOT)
+    assert learned["recommended"] < r["recommended"] and any("afișări" in w for w in learned["why"])
+
+
+def test_event_calendar_raises_demand():
+    from parksync_live.pricing import TZ as PTZ
+    m = Market()
+    arena = (46.7675, 23.5705)
+    quiet = m.pricing.demand(*arena, datetime(2026, 12, 4, 20, tzinfo=PTZ), None)
+    concert = m.pricing.demand(*arena, datetime(2026, 12, 5, 20, tzinfo=PTZ), None)
+    assert concert["index"] > quiet["index"] and "BT Arena" in concert["event"]
+
+
+# ---------------------------------------------------------------- metode de plată și virări
+def test_payment_methods_default_and_duplicates():
+    m, _, driver, _ = setup()
+    a = m.pay.add_method(driver, "card", "visa")
+    g = m.pay.add_method(driver, "google_pay")
+    assert a["default"] and not g["default"] and a["label"] == "Visa •••• 4242"
+    with pytest.raises(Exception):
+        m.pay.add_method(driver, "google_pay")
+    assert m.pay.set_default(driver, g["id"])[0]["id"] == g["id"]
+    left = m.pay.remove_method(driver, g["id"])
+    assert [x["id"] for x in left] == [a["id"]] and left[0]["default"]
+
+
+def test_payout_needs_a_minimum_balance():
+    m, host, _, _ = setup()
+    with pytest.raises(MarketError):
+        m.payout(host)                                                        # 10 lei < 20 lei
+    topup(m, host, 15)
+    assert m.payout(host)["amount"] == 25.0 and wallet(m, host) == 0
+
+
+# ---------------------------------------------------------------- abonamente
+def test_subscription_reserves_the_same_slot_every_weekday():
+    m, host, driver, spot = setup(price=4.0)
+    card = m.pay.add_method(driver, "card")
+    q = m.quote_subscription(driver, spot, [0, 1, 2, 3, 4], "08:00", "16:00", now=monday(9))
+    # 20 de zile lucrătoare x 24 lei (plafon de 6 ore) = 480; -40% = 288; plafon 85% x 321 = 272,85
+    assert q["occurrences"] == 20 and q["gross"] == 480 and q["capped"] and q["subtotal"] == 272.85
+    assert q["total"] == 291.95 and q["vs_hourly"] > 500
+    sub = m.subscribe(driver, spot, [0, 1, 2, 3, 4], "08:00", "16:00", method_id=card["id"], now=monday(9))
+    assert sub["status"] == "active" and sub["days_left"] == 20 and sub["total"] == 291.95
+    assert m.pay.history(driver)[0]["captured"] == 291.95 and m.pay.history(driver)[0]["subscription_id"] == sub["id"]
+    other = m.register("Eva", "eva@test.local", None, plate="CJ02EVA", now=monday(6))["id"]
+    topup(m, other, 20)
+    tue = monday(10) + 86400
+    with pytest.raises(MarketError):
+        m.book(other, spot, tue, tue + 3600, now=monday(9))                   # locul e al abonatului
+    first = m.db.execute("SELECT * FROM bookings WHERE subscription_id=? ORDER BY start_ts LIMIT 1", (sub["id"],)).fetchone()
+    with pytest.raises(MarketError) as e:
+        m.cancel(driver, first["id"], now=monday(9))
+    assert "abonament" in e.value.message
+    # o zi lipsă: gazda e plătită, șoferul nu pierde din scor
+    m.sweep(now=first["start_ts"] + 3600)
+    assert m.booking_view(first["id"], driver)["status"] == "skipped"
+    assert m.user_public(driver, True)["trust"]["noshow"] == 0
+    assert wallet(m, host) == pytest.approx(10 + first["price_c"] / 100 * 0.9, abs=0.01)
+
+
+def test_subscription_renews_until_cancelled():
+    m, _, driver, spot = setup(price=4.0)
+    card = m.pay.add_method(driver, "card")
+    sub = m.subscribe(driver, spot, [0, 2, 4], "09:00", "12:00", method_id=card["id"], now=monday(9))
+    m.sweep(now=sub["period_end"] + 60)
+    renewed = m.subscription_view(sub["id"], driver, now=sub["period_end"] + 60)
+    assert renewed["period_start"] == sub["period_end"] and renewed["days_left"] == 12
+    assert len([h for h in m.pay.history(driver) if h["subscription_id"] == sub["id"]]) == 2
+    m.cancel_subscription(driver, sub["id"], now=sub["period_end"] + 120)
+    m.sweep(now=renewed["period_end"] + 60)
+    assert m.subscription_view(sub["id"], driver)["status"] == "cancelled"
+    assert len([h for h in m.pay.history(driver) if h["subscription_id"] == sub["id"]]) == 2
+
+
+def test_subscription_needs_enough_free_days_and_host_consent():
+    m, host, driver, spot = setup(price=4.0)
+    with pytest.raises(MarketError):
+        m.quote_subscription(driver, spot, [5, 6], "10:00", "12:00", now=monday(9))   # weekendul nu e în orar
+    m.update_spot(host, spot, subs=False)
+    with pytest.raises(MarketError) as e:
+        m.quote_subscription(driver, spot, [0], "10:00", "12:00", now=monday(9))
+    assert "nu oferă abonamente" in e.value.message

@@ -2,8 +2,11 @@
 
 Sistem IoT de parcare inteligentă pentru Cluj-Napoca: **senzori ultrasonici** pe locuri, gateway, broker MQTT,
 backend, dashboard web pentru operator și **aplicație Android (React Native / Expo)** pentru șoferi.
-Peste parcările publice, aplicația adaugă **ParkSync Market**: locuri private împrumutate pe un orar
-(curtea cuiva cât e la muncă), cu conturi, rezervări, credite și un model de încredere bazat pe punctualitate.
+Peste parcările publice, aplicația adaugă **ParkSync Market**: o piață cu plată pentru locuri private („Airbnb pentru
+parcări”): gazdele își închiriază locul pe orele în care nu-l folosesc, la un preț ales într-un interval calculat din
+tarifele publice; șoferii rezervă o dată sau cu abonament, plătesc cu cardul, Google Pay sau Apple Pay, iar platforma
+reține un comision. Încrederea se măsoară: senzorul locului vede sosirea și plecarea. Analiza de piață și modelul de
+business sunt în [`docs/PIVOT.md`](docs/PIVOT.md).
 Proiect pentru Rețele de Calculatoare / IoT (UTCN), încadrat în tema „CubeSat & IoT”.
 
 ## Întrebarea experimentală
@@ -23,13 +26,15 @@ Proiect pentru Rețele de Calculatoare / IoT (UTCN), încadrat în tema „CubeS
 | Sistem live: senzori UDP → gateway → MQTT → backend | `parksync_live/`, `scripts/run_live.py` | gata |
 | Backend + API REST/WebSocket pentru aplicație | `parksync_live/backend.py` | gata |
 | Dashboard web pentru operator (alerte, fiecare loc, istoric) | `web/live.html` (servit de backend) | gata |
-| Piața de locuri private: conturi, orare, rezervări, credite | `parksync_live/market.py`, `market_api.py` | gata |
+| Piața de locuri private: conturi, orare, rezervări, abonamente, plăți în lei | `parksync_live/market.py`, `market_api.py` | gata |
+| Prețul: interval din tarifele publice, recomandare după cerere și calendar, învățare din rezervări | `parksync_live/pricing.py`, `data/market_prices.json`, `data/events.json` | gata |
+| Plăți: metode (card, Google Pay, Apple Pay, sold), autorizare / încasare / restituire, virări | `parksync_live/payments.py` | procesator **simulat** |
 | Modelul de încredere (marjă adaptivă) și potrivirea după cost generalizat | `parksync_live/trust.py`, `matching.py` | gata |
 | Căutare de destinații: nume parțiale, prescurtări, greșeli de tastare, stradă + număr | `parksync_live/search.py`, `scripts/fetch_search_index.py` | gata |
 | Simulare cu 900 de șoferi și 350 de gazde | `scripts/simulate_market.py` → `results/market_report.md` | gata |
 | Aplicația Android (Expo SDK 58, Expo Router, react-native-maps) | `mobile/` | reproiectată; verificată în browser, netestată pe un telefon |
 | Experiment live cu defecte (atac, pană broker, crash gateway) | `scripts/run_live.py --experiment` → `results/live_report_*.md` | gata |
-| Teste Python (56) | `tests/` | trec |
+| Teste Python (67) | `tests/` | trec |
 
 ## Rulare
 
@@ -84,7 +89,14 @@ Ecrane:
   (id-ul notificării conține ora de sfârșit, deci o prelungire le mută singură). Apăsarea deschide rezervarea. Se opresc
   din Profil. Merg în Expo Go: doar notificările push trimise de server cer un build propriu.
 - **Locul meu:** locurile pe care le împrumuți, orarul lor, cine vine și cât ai câștigat.
-- **Profil:** scorul de încredere explicat, creditele, verificările contului, notificările de plecare, adresa serverului.
+- **Două interfețe, ca la Airbnb:** din Profil treci între modul **șofer** (Explorează, Rezervări) și modul **gazdă**
+  (Locurile mele: câștiguri, sold, abonați, locuri; Rezervări primite).
+- **Plată:** la rezervare vezi prețul gazdei, taxa de serviciu de 7% și totalul, apoi alegi cardul, Google Pay, Apple Pay
+  sau soldul. **Abonament:** zilele și orele tale, prețul pe 4 săptămâni și cât economisești față de rezervările la bucată.
+- **Gazda** alege prețul în intervalul recomandat pentru locul de pe hartă, vede de ce („cea mai ieftină alternativă:
+  stradal zona I, 8 lei/oră…”) și cât ar câștiga pe lună, și decide dacă acceptă abonamente și cu ce reducere.
+- **Profil:** comutatorul șofer / gazdă, scorul de încredere explicat, soldul, metodele de plată, verificările contului,
+  notificările de plecare, adresa serverului.
 
 Pentru o previzualizare rapidă în browser, fără telefon (harta folosește acolo plăci OpenStreetMap simple):
 
@@ -119,19 +131,43 @@ config plugin-ul `react-native-maps`). Expo Go funcționează fără cheie.
 .venv\Scripts\python -m pytest tests
 ```
 
-## ParkSync Market: locuri private pe încredere
+## ParkSync Market: locuri private cu plată, pe încredere
 
-Un loc privat stă gol cât proprietarul e plecat. Gazda îi pune un orar săptămânal („L–V 08:00–17:00”), un preț în
-credite și, opțional, un scor minim cerut șoferilor. Șoferul rezervă un interval și trebuie să plece înainte de
-întoarcerea gazdei.
+Un loc privat stă gol cât proprietarul e plecat. Gazda îi pune un orar săptămânal („L–V 08:00–17:00”), un preț pe oră
+în lei și, opțional, un scor minim cerut șoferilor. Șoferul rezervă un interval (sau se abonează) și trebuie să plece
+înainte de întoarcerea gazdei.
+
+**Bani (ipoteze de business, de testat; detalii în `docs/PIVOT.md`):**
+
+| Ce | Regula |
+|---|---|
+| Prețul pe oră | ales de gazdă în intervalul permis: maximum 85% din cea mai ieftină alternativă publică din apropiere, minimum 35% (cel puțin 1 leu) |
+| Plafon zilnic | peste 6 ore se plătește cel mult prețul a 6 ore |
+| Comisioane | gazda: 10% (concurentul direct din Cluj, sirch., reține 20%); șoferul: taxă de serviciu de 7%, afișată separat |
+| Abonament | zilele și orele alese, pe 4 săptămâni, cu reducerea gazdei (30–50%), plafonat la 85% din chiria lunară mediană a unui loc 24/7 (~321 lei); o zi nefolosită nu scade scorul |
+| Plata | suma se blochează pe card la rezervare și se încasează la plecare; depășirea se plătește separat, cu aceeași metodă |
+
+Tarifele de referință (zona I 8 lei/oră, zona II 3 lei/oră, Parking Unirii 16 lei/oră după 2 ore, parkinguri de cartier
+3 lei prima oră etc.) sunt în `data/market_prices.json`, cu sursele. Exemplu în zona I: interval 3–6,50 lei/oră; o
+rezervare de 2 ore la 5 lei costă 10,70 lei cu taxa, față de 16 lei pe stradă.
+
+**Prețul recomandat (`pricing.py`)** pornește de la reper și se mișcă în interval după un indice de cerere: ocuparea live
+a parcărilor publice din jur (senzorii noștri), căutările din zonă față de oferta de locuri private, evenimentele și
+sărbătorile din calendar (`data/events.json`; evenimentele de acolo sunt exemple de test, nu un program real). Peste
+reguli, recomandarea învață din piață: pentru fiecare zonă de ~1 km numără afișările și rezervările la fiecare nivel de
+preț (posterior Beta) și se mută spre prețul cu venit așteptat maxim. Fiecare recomandare vine cu motivele ei.
+
+**Plățile (`payments.py`)** trec printr-un procesator **simulat**, cu etapele unuia real (autorizare, încasare, eliberare,
+plată separată, restituire). Serverul nu primește și nu păstrează date de card; „cardurile” sunt etichete de test. Pentru
+bani reali e nevoie de firmă, cont de comerciant (Stripe sau un procesator local) și un build propriu al aplicației.
 
 **Reguli (în `market.py`, acoperite de teste):**
 
 | Situație | Ce se întâmplă |
 |---|---|
-| Rezervare | creditele se blochează; adresa exactă și instrucțiunile de acces apar abia acum |
-| Plecare la timp | creditele ajung la gazdă; scorul șoferului crește |
-| Plecare întârziată (peste 5 min) | taxă dublă pe minutele depășite, plătită gazdei; scorul scade și marja viitoare crește |
+| Rezervare | suma (preț + taxă) se blochează; adresa exactă și instrucțiunile de acces apar abia acum |
+| Plecare la timp | suma se încasează; gazda primește prețul minus 10%; scorul șoferului crește |
+| Plecare întârziată (peste 5 min) | dublul prețului pe minutele depășite, plătit separat, ajunge la gazdă (minus 10%); scorul scade și marja viitoare crește |
 | Anulare cu peste 30 min înainte | gratuită |
 | Anulare târzie | gazda păstrează jumătate |
 | Neprezentare (30 min fără sosire) | gazda primește tot; șoferul pierde din scor |
@@ -159,9 +195,6 @@ Măsurat prin rețeaua reală: sosirea apare în aplicație după ~4 s de la int
 „Mașina intră” și „Mașina pleacă” trimit o comandă (`POST /api/demo/car` → MQTT `parksync/v1/sim/car/{sid}`) nodului
 simulat al senzorului, care o raportează apoi prin gateway exact ca un senzor real. Cu un ESP32 + JSN-SR04T montat pe
 un loc, procesul `private_nodes.py` dispare și nimic altceva nu se schimbă. Comanda e dezactivată cu `--no-demo`.
-
-**Credite, nu bani.** Fiecare cont nou primește 30 de credite; restul se câștigă împrumutând propriul loc. Nu există
-plăți reale și nici comision.
 
 **Marja de încredere (`trust.py`).** Riscul gazdei e să-și găsească locul ocupat. În loc de o marjă fixă, fiecare șofer
 primește una calculată din punctualitatea lui dovedită:
@@ -191,16 +224,17 @@ de importanța locului și de distanță. O căutare durează în medie ~8 ms. I
 
 | Politica de marjă | Cereri potrivite | Conflicte / 1000 rezervări | Marjă medie |
 |---|---|---|---|
-| fixă 0 min | 60,7% | 11,5 | 0 min |
-| fixă 30 min | 59,1% | 2,3 | 30 min |
-| fixă 60 min | 57,4% | 0,2 | 60 min |
-| **adaptivă, risc 3%** | 58,8% | **0,8** | 36 min |
-| adaptivă, risc 1% | 57,6% | 0,2 | 58 min |
+| fixă 0 min | 61,1% | 10,5 | 0 min |
+| fixă 30 min | 59,4% | 2,5 | 30 min |
+| fixă 60 min | 57,7% | 0,4 | 60 min |
+| **adaptivă, risc 3%** | 59,2% | **1,5** | 36 min |
+| adaptivă, risc 1% | 57,8% | 0,4 | 58 min |
 
-- Marja adaptivă reduce conflictele cu ~65% față de marja fixă de 30 min, pierzând 0,3 puncte procentuale din rezervări.
+- Marja adaptivă reduce conflictele cu ~40% față de marja fixă de 30 min, pierzând 0,2 puncte procentuale din rezervări
+  (rulare din 23 nov 2026, cu prețurile noi în lei; rularea anterioară, cu credite, dădea ~65%).
 - Sistemul învață singur cine e punctual: marja medie scade săptămânal pentru șoferii punctuali (37 → 33 → 30 min) și
-  crește pentru cei care întârzie cronic (48 → 65 → 74 min).
-- **Câștigul e modest și numerele de conflicte sunt mici** (4 față de 12 în 5.200 de rezervări), deci diferența are
+  crește pentru cei care întârzie cronic (48 → 66 → 77 min).
+- **Câștigul e modest și numerele de conflicte sunt mici** (8 față de 13 în ~5.250 de rezervări), deci diferența are
   zgomot statistic. Adevărata limită e oferta: ~40% din cereri nu găsesc niciun loc privat la 10 minute de mers pe jos.
 
 ## Senzorii ultrasonici

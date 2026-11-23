@@ -9,7 +9,7 @@ import { statusOf } from '@/components/cards';
 import { MapCanvas } from '@/components/MapCanvas';
 import { Avatar, Button, errorText, Loading, Notice, Row, ScoreRing, Stars, success, T, Tag, useLoad, useNow } from '@/components/ui';
 import { api, type Booking } from '@/lib/api';
-import { credits, dayLabel, duration, hhmm, minutes } from '@/lib/format';
+import { dayLabel, duration, hhmm, lei, METHOD_LABEL, minutes } from '@/lib/format';
 import { LEAD_MIN, remindersEnabled, remindersSupported, syncReminders } from '@/lib/reminders';
 import { useParkSync } from '@/lib/store';
 import { c, font, r, sp } from '@/lib/theme';
@@ -154,8 +154,23 @@ export default function BookingScreen() {
             <Row k="Interval" v={`${hhmm(b.start_ts)} – ${hhmm(b.end_ts)} (${duration(total / 60)})`} />
             {b.checkin_ts ? <Row k="Sosire" v={`${hhmm(b.checkin_ts)}, ${b.checkin_src === 'senzor' ? 'văzută de senzor' : 'confirmată în aplicație'}`} /> : null}
             {b.checkout_ts ? <Row k="Plecare" v={`${hhmm(b.checkout_ts)}, ${b.checkout_src === 'senzor' ? 'văzută de senzor' : 'confirmată în aplicație'}`} /> : null}
-            <Row k={driver ? 'Plătit' : 'Primești'} v={credits(b.price)} />
-            {b.late_fee ? <Row k="Taxă de întârziere" v={credits(b.late_fee)} vColor={c.bad} /> : null}
+            {driver ? (
+              b.pay_method === 'abonament' ? <Row k="Plată" v="inclusă în abonament" /> : (
+                <>
+                  <Row k="Prețul gazdei" v={lei(b.price)} />
+                  <Row k="Taxă de serviciu" v={lei(b.driver_fee)} />
+                  <Row k={b.status === 'confirmed' || b.status === 'active' ? 'Blocat acum' : 'Total plătit'} v={lei(b.total)} vColor={c.brand} />
+                  <Row k="Metoda" v={METHOD_LABEL[b.pay_method] ?? b.pay_method} />
+                </>
+              )
+            ) : (
+              <>
+                <Row k="Prețul tău" v={lei(b.price + b.late_fee)} />
+                <Row k="Comision ParkSync" v={`−${lei(b.host_fee)}`} />
+                <Row k="Primești" v={lei(b.payout)} vColor={c.brand} />
+              </>
+            )}
+            {b.late_fee ? <Row k={driver ? 'Taxă de depășire' : 'din care depășire'} v={lei(b.late_fee)} vColor={driver ? c.bad : undefined} /> : null}
             {b.plate ? <Row k="Mașina" v={b.plate} /> : null}
           </View>
           <View style={s.person}>
@@ -233,7 +248,7 @@ export default function BookingScreen() {
           <T v="sub" style={{ textAlign: 'center' }}>
             {driver
               ? b.free_cancel ? 'Anularea e gratuită până cu 30 de minute înainte.' : 'Cu mai puțin de 30 de minute înainte, gazda păstrează jumătate.'
-              : 'Dacă anulezi tu, șoferul primește creditele înapoi, iar scorul tău de gazdă scade.'}
+              : 'Dacă anulezi tu, șoferul primește banii înapoi, iar scorul tău de gazdă scade.'}
           </T>
         </View>
       ) : null}

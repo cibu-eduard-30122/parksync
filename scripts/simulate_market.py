@@ -94,7 +94,9 @@ def run_policy(name, kw, hosts, drivers, requests):
     spot_host = {}
     for i, h in enumerate(hosts):
         u = m.register(f"Gazda {i}", f"gazda{i}@sim.local", None, now=t0 - 86400 * 30)
-        s = m.create_spot(u["id"], f"Loc {i}", f"Strada Simulată {i}", h["lat"], h["lon"], h["kind"], h["price"],
+        lo, hi, _ = m.pricing.bounds(h["lat"], h["lon"], m.pricing.typical_time(h["windows"]))
+        price = min(hi, max(lo, h["price"]))           # gazdele aleg în intervalul permis de piață
+        s = m.create_spot(u["id"], f"Loc {i}", f"Strada Simulată {i}", h["lat"], h["lon"], h["kind"], price,
                           h["windows"], min_trust=h["min_trust"], now=t0 - 86400 * 30)
         spot_host[s["id"]] = h
     ids = [m.register(f"Șofer {i}", f"sofer{i}@sim.local", None, plate=f"CJ{i:05d}", now=t0 - 86400 * 30)["id"]

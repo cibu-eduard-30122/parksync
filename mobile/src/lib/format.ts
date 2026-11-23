@@ -50,10 +50,22 @@ export function minutes(n: number): string {
   return v === 1 ? 'un minut' : v % 100 >= 20 || v % 100 === 0 ? `${v} de minute` : `${v} minute`;
 }
 
-export function credits(n: number): string {
+/** Sumă în lei, cu virgulă: „8 lei”, „8,56 lei”, „1.240 lei”. */
+export function lei(n: number): string {
   const v = Math.round(n * 100) / 100;
-  return (Number.isInteger(v) ? String(v) : v.toFixed(2).replace('.', ',').replace(/0$/, '')) + ' cr';
+  const [int, dec] = Math.abs(v).toFixed(2).split('.');
+  const grouped = int.replace(/\B(?=(\d{3})+(?!\d))/g, '.');
+  return `${v < 0 ? '−' : ''}${grouped}${dec === '00' ? '' : `,${dec}`} lei`;
 }
+
+/** Preț pe oră scurt, pentru ace pe hartă: „4,5”. */
+export function shortLei(n: number): string {
+  return n % 1 ? n.toFixed(1).replace('.', ',') : String(n);
+}
+
+export const METHOD_LABEL: Record<string, string> = {
+  sold: 'Sold ParkSync', card: 'Card', google_pay: 'Google Pay', apple_pay: 'Apple Pay', abonament: 'Abonament',
+};
 
 export function distance(m: number | undefined): string {
   if (m === undefined) return '';

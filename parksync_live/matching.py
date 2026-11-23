@@ -69,7 +69,8 @@ def rank(market: Market, driver_id: int | None, dest: tuple[float, float], start
             continue
         hs = market.host_stats(host)
         w = walk_min(c["dist_m"])
-        price = s["price_c"] / 100 * hours
+        q = market.quote_c(s["price_c"], duration_min)        # cu plafonul zilnic și taxa de serviciu: ce plătește șoferul
+        price = q["total_c"] / 100
         risk = trust.host_cancel_prob(hs) * 20
         cost = 2 * w + price / vot + 1.0 + risk
         flat, flon = fuzz(s["lat"], s["lon"], s["id"])
@@ -83,9 +84,12 @@ def rank(market: Market, driver_id: int | None, dest: tuple[float, float], start
             reasons.append("Acoperit")
         if s["ev"]:
             reasons.append("Încărcare EV")
+        if duration_min / 60 > market.pricing.day_cap_hours:
+            reasons.append(f"Plătești maximum {market.pricing.day_cap_hours} ore")
         out.append({"type": "private", "id": s["id"], "title": s["title"], "kind": s["kind"],
                     "lat": flat, "lon": flon, "walk_min": round(w), "dist_m": round(c["dist_m"]),
                     "price_total": round(price, 2), "price_hour": s["price_c"] / 100, "certainty": 1.0,
+                    "price_subtotal": q["subtotal_c"] / 100, "service_fee": q["driver_fee_c"] / 100, "subs": bool(s["subs"]),
                     "cost_min": round(cost, 1), "score": score_of(cost), "reasons": reasons,
                     "buffer_min": c["buffer_min"], "latest_end_ts": c["latest_end_ts"],
                     "host_returns_ts": c["window_end_ts"],
