@@ -46,7 +46,15 @@
         }
       ],
       "expo-font",
-      "expo-secure-store"
+      "expo-secure-store",
+      [
+        "expo-notifications",
+        {
+          "color": "#0C1E52",
+          "defaultChannel": "plecare",
+          "enableRemoteNotifications": false
+        }
+      ]
     ],
     "scheme": "parksync",
     "backgroundColor": "#0B0D10"

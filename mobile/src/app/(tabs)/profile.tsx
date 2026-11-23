@@ -1,13 +1,14 @@
 // Profil: scorul de încredere explicat, creditele, verificările contului și setările de conexiune.
 import { Ionicons } from '@expo/vector-icons';
 import { useFocusEffect, useRouter } from 'expo-router';
-import { useCallback, useState } from 'react';
-import { ScrollView, StyleSheet, View } from 'react-native';
+import { useCallback, useEffect, useState } from 'react';
+import { Linking, ScrollView, StyleSheet, Switch, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
 import { Avatar, Button, Card, errorText, FadeIn, Field, Notice, Press, Row, ScoreRing, success, T, Tag } from '@/components/ui';
 import { api, defaultBaseUrl, type User } from '@/lib/api';
 import { credits, minutes } from '@/lib/format';
+import { LEAD_MIN, remindersEnabled, remindersSupported, setRemindersEnabled, syncReminders } from '@/lib/reminders';
 import { useParkSync } from '@/lib/store';
 import { c, scoreColor, sp } from '@/lib/theme';
 
@@ -29,6 +30,7 @@ export default function ProfileScreen() {
             <Button label="Intră în cont sau creează unul" onPress={() => router.push('/auth')} />
           </Card>
         )}
+        {user && remindersSupported ? <Reminders /> : null}
         <Server key={user?.id ?? 0} />
         <T v="sub" style={{ textAlign: 'center' }}>
           ParkSync, proiect la Rețele de Calculatoare, UTCN.{'\n'}Ocuparea parcărilor publice e simulată. Date hartă © OpenStreetMap.
@@ -141,6 +143,39 @@ function Account({ user }: { user: User }) {
 
       <Button kind="ghost" icon="log-out" label="Ieși din cont" onPress={signOut} />
     </>
+  );
+}
+
+function Reminders() {
+  const { baseUrl, token } = useParkSync();
+  const [on, setOn] = useState<boolean | null>(null);
+  const [blocked, setBlocked] = useState(false);
+  useEffect(() => {
+    remindersEnabled().then(setOn);
+  }, []);
+  const toggle = async (v: boolean) => {
+    setOn(v);
+    const granted = await setRemindersEnabled(v);
+    setBlocked(v && !granted);
+    // reprogramează (sau anulează) imediat, fără să aștepte sincronizarea de la minut
+    if (token) api.bookings(baseUrl, token).then((r) => syncReminders(r.as_driver), () => undefined);
+  };
+  return (
+    <Card style={{ gap: sp(3) }}>
+      <View style={{ flexDirection: 'row', alignItems: 'center', gap: sp(3) }}>
+        <View style={{ flex: 1, gap: 2 }}>
+          <T v="h">Notificări de plecare</T>
+          <T v="sub">Cu {LEAD_MIN} minute înainte de începutul și de sfârșitul rezervării, la ora de plecare și dacă ai întârziat.</T>
+        </View>
+        <Switch value={Boolean(on)} disabled={on === null} onValueChange={toggle} trackColor={{ true: c.brand, false: c.line }} thumbColor="#FFFFFF" />
+      </View>
+      {blocked ? (
+        <>
+          <Notice tone="bad" text="Telefonul blochează notificările pentru aplicație. Le poți porni din setările sistemului." />
+          <Button small kind="secondary" label="Deschide setările" onPress={() => Linking.openSettings()} />
+        </>
+      ) : null}
+    </Card>
   );
 }
 

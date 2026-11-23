@@ -10,6 +10,7 @@ import { Stack } from 'expo-router';
 import { StatusBar } from 'expo-status-bar';
 import { View } from 'react-native';
 
+import { ReminderSync } from '@/components/ReminderSync';
 import { ParkSyncProvider } from '@/lib/store';
 import { c, font } from '@/lib/theme';
 
@@ -21,6 +22,7 @@ export default function RootLayout() {
   if (!loaded) return <View style={{ flex: 1, backgroundColor: c.bg }} />;
   return (
     <ParkSyncProvider>
+      <ReminderSync />
       <StatusBar style="dark" />
       <Stack
         screenOptions={{

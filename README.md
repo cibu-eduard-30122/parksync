@@ -78,8 +78,13 @@ Ecrane:
 - **Potriviri:** opțiunile ordonate după potrivire, fiecare cu motivele ei.
 - **Loc privat:** gazda, orarul, prețul, marja ta și până când poți rămâne; de aici se rezervă.
 - **Rezervare:** numărătoare inversă până la plecare, starea senzorului locului (sosirea și plecarea se detectează singure), prelungire, nota de la final.
+- **Notificări de plecare** (`src/lib/reminders.ts`): telefonul programează local câte o notificare cu 15 min înainte de
+  începutul rezervării, cu 15 min înainte de sfârșit, la ora de plecare și la 10 min după, dacă mașina e încă pe loc.
+  Se resincronizează la pornire, la revenirea în aplicație, la fiecare minut și imediat după o prelungire sau o plecare
+  (id-ul notificării conține ora de sfârșit, deci o prelungire le mută singură). Apăsarea deschide rezervarea. Se opresc
+  din Profil. Merg în Expo Go: doar notificările push trimise de server cer un build propriu.
 - **Locul meu:** locurile pe care le împrumuți, orarul lor, cine vine și cât ai câștigat.
-- **Profil:** scorul de încredere explicat, creditele, verificările contului, adresa serverului.
+- **Profil:** scorul de încredere explicat, creditele, verificările contului, notificările de plecare, adresa serverului.
 
 Pentru o previzualizare rapidă în browser, fără telefon (harta folosește acolo plăci OpenStreetMap simple):
 
@@ -370,6 +375,9 @@ Releul CubeSat e potrivit pentru agregate (numărul de mașini dintr-o parcare m
   sunt detectate de senzorul locului, dar senzorii privați sunt simulați, iar în demo mașina se mută din aplicație.
   Senzorul vede că locul e ocupat, nu și ce mașină e: o mașină străină parcată în intervalul rezervării ar trece drept
   sosire. Recunoașterea plăcuței de înmatriculare ar închide și această breșă.
+- Notificările de plecare sunt locale, programate de telefon. Dacă pleci mai devreme cu aplicația închisă, cele rămase
+  sosesc totuși, până la următoarea deschidere a aplicației. Notificări push trimise de backend la evenimentul senzorului
+  ar rezolva asta, dar cer un build propriu (EAS) și Firebase Cloud Messaging.
 - Piața: comportamentul șoferilor și al gazdelor din simulare e ipotetic. Nu există date reale de utilizare.
 - Juridic: locurile de reședință închiriate de la primărie nu pot fi, de regulă, subînchiriate. Modelul are sens pentru
   locuri aflate în proprietate (curți, garaje, parcări de firmă). Răspunderea pentru daune nu e tratată.

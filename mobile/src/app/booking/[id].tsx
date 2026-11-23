@@ -2,7 +2,7 @@
 // sub linia perforată locul, gazda și plata.
 import { Ionicons } from '@expo/vector-icons';
 import { useLocalSearchParams } from 'expo-router';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Linking, Platform, ScrollView, StyleSheet, Text, View } from 'react-native';
 
 import { statusOf } from '@/components/cards';
@@ -10,6 +10,7 @@ import { MapCanvas } from '@/components/MapCanvas';
 import { Avatar, Button, errorText, Loading, Notice, Row, ScoreRing, Stars, success, T, Tag, useLoad, useNow } from '@/components/ui';
 import { api, type Booking } from '@/lib/api';
 import { credits, dayLabel, duration, hhmm, minutes } from '@/lib/format';
+import { LEAD_MIN, remindersEnabled, remindersSupported, syncReminders } from '@/lib/reminders';
 import { useParkSync } from '@/lib/store';
 import { c, font, r, sp } from '@/lib/theme';
 
@@ -31,6 +32,17 @@ export default function BookingScreen() {
   // la fiecare 3 s: sosirea și plecarea vin de la senzor, iar ecranul trebuie să le arate imediat
   const list = useLoad(() => (token ? api.bookings(baseUrl, token) : Promise.resolve(null)), [baseUrl, token, Math.floor(now / 3)]);
   const b = list.data ? [...list.data.as_driver, ...list.data.as_host].find((x) => x.id === Number(id)) : undefined;
+
+  // prelungire, plecare sau anulare: notificările de plecare se mută imediat, nu la următoarea sincronizare
+  const drv = list.data?.as_driver;
+  const sig = drv?.map((x) => `${x.id}:${x.status}:${x.end_ts}`).join();
+  const [remind, setRemind] = useState(false);
+  useEffect(() => {
+    if (!drv) return;
+    syncReminders(drv);
+    remindersEnabled().then(setRemind);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [sig]);
 
   const act = async (name: string, fn: () => Promise<Booking>) => {
     if (!token) return;
@@ -108,6 +120,13 @@ export default function BookingScreen() {
               : driver ? `Gazda se întoarce la ${hhmm(b.host_returns_ts)}. Marja ta de încredere e de ${minutes(b.buffer_min)}.`
                 : `Te întorci la ${hhmm(b.host_returns_ts)}. Șoferul are o marjă de ${minutes(b.buffer_min)}.`}
           </T>
+        ) : null}
+
+        {open && driver && remindersSupported && remind && !overdue ? (
+          <View style={s.remind}>
+            <Ionicons name="notifications" size={14} color={c.sub} />
+            <T v="sub">Te anunțăm cu {LEAD_MIN} minute înainte de plecare</T>
+          </View>
         ) : null}
 
         <View style={s.perforation}>
@@ -246,6 +265,7 @@ function SensorCard({ sensor, driver, live }: { sensor: NonNullable<Booking['sen
 }
 
 const s = StyleSheet.create({
+  remind: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 6, paddingTop: sp(2) },
   sensor: { flexDirection: 'row', gap: sp(3), alignItems: 'flex-start', backgroundColor: c.surface, borderRadius: r.l, padding: sp(4) },
   sensorDot: { width: 10, height: 10, borderRadius: 5, marginTop: 6 },
   demo: { gap: sp(2), borderWidth: 1, borderStyle: 'dashed', borderColor: c.line, borderRadius: r.l, padding: sp(4) },
