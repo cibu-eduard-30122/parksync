@@ -97,3 +97,17 @@ def test_coalescing_keeps_only_latest_state_per_sensor():
     for seq in (1, 2, 3):
         fifo.datagram_received(frame(sid2, key2, seq), None)
     assert len(fifo.buffer) == 3
+
+
+def test_sensor_schedule_always_advances_across_days():
+    """Regresie: după miezul nopții simulat, next_change întorcea același moment la nesfârșit (eroare de rotunjire)."""
+    from parksync_live.sensors import Node
+    det = [(0.0, 0), (1247.4650464182937, 1), (3727.4650464182937, 0), (80000.123456789, 1)]
+    n = Node(1, b"k", "stalp", det, 8640)
+    t, seen = 70000.0, []
+    for _ in range(12):
+        nt = n.next_change(t)
+        assert nt > t
+        seen.append(nt)
+        t = nt
+    assert seen[0] == 80000.123456789 and seen[1] == 86400.0 and seen[-1] > 3 * 86400

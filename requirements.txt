@@ -1,7 +1,9 @@
 numpy>=1.26
+tzdata>=2024.1   # fusul orar Europe/Bucharest pe Windows (zoneinfo)
 fastapi>=0.110
 uvicorn>=0.29
 websockets>=12   # WebSocket pentru harta live (uvicorn nu are suport fără el)
 # doar pentru testul de interoperabilitate cu un client MQTT standard
 paho-mqtt>=2.0
 pytest>=8
+httpx>=0.27      # TestClient pentru testele de API

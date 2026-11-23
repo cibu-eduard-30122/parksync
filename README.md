@@ -2,6 +2,8 @@
 
 Sistem IoT de parcare inteligentă pentru Cluj-Napoca: **senzori ultrasonici** pe locuri, gateway, broker MQTT,
 backend, dashboard web pentru operator și **aplicație Android (React Native / Expo)** pentru șoferi.
+Peste parcările publice, aplicația adaugă **ParkSync Market**: locuri private împrumutate pe un orar
+(curtea cuiva cât e la muncă), cu conturi, rezervări, credite și un model de încredere bazat pe punctualitate.
 Proiect pentru Rețele de Calculatoare / IoT (UTCN), încadrat în tema „CubeSat & IoT”.
 
 ## Întrebarea experimentală
@@ -21,9 +23,13 @@ Proiect pentru Rețele de Calculatoare / IoT (UTCN), încadrat în tema „CubeS
 | Sistem live: senzori UDP → gateway → MQTT → backend | `parksync_live/`, `scripts/run_live.py` | gata |
 | Backend + API REST/WebSocket pentru aplicație | `parksync_live/backend.py` | gata |
 | Dashboard web pentru operator (alerte, fiecare loc, istoric) | `web/live.html` (servit de backend) | gata |
-| Aplicația Android (Expo SDK 58, Expo Router, react-native-maps) | `mobile/` | prima versiune; netestată pe un dispozitiv real |
+| Piața de locuri private: conturi, orare, rezervări, credite | `parksync_live/market.py`, `market_api.py` | gata |
+| Modelul de încredere (marjă adaptivă) și potrivirea după cost generalizat | `parksync_live/trust.py`, `matching.py` | gata |
+| Căutare de destinații: nume parțiale, prescurtări, greșeli de tastare, stradă + număr | `parksync_live/search.py`, `scripts/fetch_search_index.py` | gata |
+| Simulare cu 900 de șoferi și 350 de gazde | `scripts/simulate_market.py` → `results/market_report.md` | gata |
+| Aplicația Android (Expo SDK 58, Expo Router, react-native-maps) | `mobile/` | reproiectată; verificată în browser, netestată pe un telefon |
 | Experiment live cu defecte (atac, pană broker, crash gateway) | `scripts/run_live.py --experiment` → `results/live_report_*.md` | gata |
-| Teste Python (17) | `tests/` | trec |
+| Teste Python (49) | `tests/` | trec |
 
 ## Rulare
 
@@ -67,14 +73,26 @@ Aplicația găsește singură backend-ul: în Expo Go, IP-ul laptopului e cunosc
 același laptop, la portul 8080. Dacă nu se conectează, pune adresa manual în **Setări**. Pe emulator, adresa e `http://10.0.2.2:8080`.
 
 Ecrane:
-- **Hartă:** parcările colorate după locurile libere, plus butonul „Găsește loc”, care alege cea mai apropiată parcare cu cel puțin 3 locuri libere.
-- **În apropiere:** listă sortată după distanță, cu căutare și filtre (cu locuri libere / gratuite).
-- **Favorite.**
-- **Setări.**
-- **Detaliul unei parcări:** locurile libere în timp real, fiecare loc cu senzorul lui, istoricul zilei și butonul „Navighează aici” (deschide Google Maps).
+- **Explorează:** harta cu parcări publice (număr de locuri libere) și locuri private (preț), plus recomandările „Pentru tine, acum”.
+- **Planifică parcarea:** destinație (căutare locală peste 7.300 de locuri, 1.215 străzi și 22.000 de adrese din OpenStreetMap), ora sosirii, durata și prioritatea (preț mic / echilibrat / aproape).
+- **Potriviri:** opțiunile ordonate după potrivire, fiecare cu motivele ei.
+- **Loc privat:** gazda, orarul, prețul, marja ta și până când poți rămâne; de aici se rezervă.
+- **Rezervare:** numărătoare inversă până la plecare, „Am ajuns” / „Am plecat”, prelungire, nota de la final.
+- **Locul meu:** locurile pe care le împrumuți, orarul lor, cine vine și cât ai câștigat.
+- **Profil:** scorul de încredere explicat, creditele, verificările contului, adresa serverului.
 
-Verificări rulate: `npx tsc --noEmit`, `npx expo lint`, `npx expo-doctor` (20/20) și `npx expo export --platform android`
-(bundle-ul Android se compilează). **Nu a fost rulată pe un dispozitiv real**, pentru că pe laptop nu există Android SDK.
+Pentru o previzualizare rapidă în browser, fără telefon (harta folosește acolo plăci OpenStreetMap simple):
+
+```bash
+npm run web
+```
+
+Contul demo („Încearcă cu contul demo”) intră fără parolă într-un cont cu istoric, generat local la prima pornire a backend-ului.
+
+Verificări rulate: `npx tsc --noEmit`, `npx expo lint`, `npx expo-doctor` (20/20), `npx expo export --platform android`
+(bundle-ul Android se compilează) și parcurgerea tuturor ecranelor în browser, inclusiv o rezervare completă.
+**Nu a fost rulată pe un telefon**, pentru că pe laptop nu există Android SDK: harta nativă (Google Maps cu stil întunecat),
+vibrațiile și stocarea securizată a sesiunii sunt neverificate.
 Pentru un APK instalabil (`eas build`) e nevoie de o cheie Google Maps pentru Android (`androidGoogleMapsApiKey` în
 config plugin-ul `react-native-maps`). Expo Go funcționează fără cheie.
 
@@ -85,12 +103,77 @@ config plugin-ul `react-native-maps`). Expo Go funcționează fără cheie.
 ```
 
 ```bash
+.venv\Scripts\python scripts\simulate_market.py
+```
+
+```bash
 .venv\Scripts\python scripts\run_live.py --experiment
 ```
 
 ```bash
 .venv\Scripts\python -m pytest tests
 ```
+
+## ParkSync Market: locuri private pe încredere
+
+Un loc privat stă gol cât proprietarul e plecat. Gazda îi pune un orar săptămânal („L–V 08:00–17:00”), un preț în
+credite și, opțional, un scor minim cerut șoferilor. Șoferul rezervă un interval și trebuie să plece înainte de
+întoarcerea gazdei.
+
+**Reguli (în `market.py`, acoperite de teste):**
+
+| Situație | Ce se întâmplă |
+|---|---|
+| Rezervare | creditele se blochează; adresa exactă și instrucțiunile de acces apar abia acum |
+| Plecare la timp | creditele ajung la gazdă; scorul șoferului crește |
+| Plecare întârziată (peste 5 min) | taxă dublă pe minutele depășite, plătită gazdei; scorul scade și marja viitoare crește |
+| Anulare cu peste 30 min înainte | gratuită |
+| Anulare târzie | gazda păstrează jumătate |
+| Neprezentare (30 min fără sosire) | gazda primește tot; șoferul pierde din scor |
+| Gazda anulează | restituire completă; scade scorul gazdei |
+
+**Credite, nu bani.** Fiecare cont nou primește 30 de credite; restul se câștigă împrumutând propriul loc. Nu există
+plăți reale și nici comision.
+
+**Marja de încredere (`trust.py`).** Riscul gazdei e să-și găsească locul ocupat. În loc de o marjă fixă, fiecare șofer
+primește una calculată din punctualitatea lui dovedită:
+
+- `p` = probabilitatea să întârzie (estimare Beta-Binomială, cu prior de 1 întârziere din 5);
+- `m` = întârzierea medie atunci când întârzie;
+- marja `B = m · ln(p / ε)`, astfel încât riscul de a depăși marja să fie cel mult `ε` (implicit 3%).
+
+Un cont nou are 40 de minute; după 20 de plecări la timp, 10 minute; cine întârzie des ajunge la peste o oră.
+
+**Potrivirea (`matching.py`).** Opțiunile nu se sortează după distanță, ci după un cost generalizat în minute:
+`2 × mers pe jos + preț / valoarea timpului + timp de căutat loc + risc`. Un loc privat rezervat nu are timp de căutare;
+o parcare publică are o probabilitate de a mai avea loc la sosire, estimată din ocuparea de acum. Cursorul
+„Preț mic ↔ Aproape” schimbă valoarea timpului. Lista scurtă păstrează cel puțin 4 locuri private, ca alternativă garantată.
+
+**Căutarea de destinații (`search.py`).** Rulează local, peste un index construit din OpenStreetMap, deci ce caută
+utilizatorii nu părăsește serverul. Înțelege nume parțiale în orice ordine și fără diacritice („camin 1f”, „spital copii”),
+prescurtări („str observatorului 34”, „bd 21 decembrie”), greșeli de tastare („obsevatorului”), felul locului și cartierul
+(„kaufland marasti”, „gara”) și adrese cu număr, rezolvate la poziția casei. Ordinea ține cont de potrivirea textului,
+de importanța locului și de distanță. O căutare durează în medie ~8 ms. Indexul se reface cu
+`python scripts/fetch_search_index.py`. Limită: găsește doar ce există în OpenStreetMap, cu numele de acolo.
+
+### Simulare cu conturi de utilizatori
+
+350 de gazde (pe pozițiile parcărilor private reale din OSM), 900 de șoferi cu punctualitate ascunsă și 8.864 de cereri
+în 21 de zile, rulate cu exact codul din backend. Un conflict = gazda se întoarce și își găsește locul ocupat.
+
+| Politica de marjă | Cereri potrivite | Conflicte / 1000 rezervări | Marjă medie |
+|---|---|---|---|
+| fixă 0 min | 60,7% | 11,5 | 0 min |
+| fixă 30 min | 59,1% | 2,3 | 30 min |
+| fixă 60 min | 57,4% | 0,2 | 60 min |
+| **adaptivă, risc 3%** | 58,8% | **0,8** | 36 min |
+| adaptivă, risc 1% | 57,6% | 0,2 | 58 min |
+
+- Marja adaptivă reduce conflictele cu ~65% față de marja fixă de 30 min, pierzând 0,3 puncte procentuale din rezervări.
+- Sistemul învață singur cine e punctual: marja medie scade săptămânal pentru șoferii punctuali (37 → 33 → 30 min) și
+  crește pentru cei care întârzie cronic (48 → 65 → 74 min).
+- **Câștigul e modest și numerele de conflicte sunt mici** (4 față de 12 în 5.200 de rezervări), deci diferența are
+  zgomot statistic. Adevărata limită e oferta: ~40% din cereri nu găsesc niciun loc privat la 10 minute de mers pe jos.
 
 ## Senzorii ultrasonici
 
@@ -227,7 +310,12 @@ Ce arată:
    - *Efectul:* excepția a oprit toți cei 4.000 de senzori.
    - *Soluția:* buclele auxiliare tolerează erorile de I/O, iar launcher-ul raportează procesele oprite neintenționat.
 5. **Procese „zombie” pe Windows.** `python.exe` din venv e un stub care pornește interpretorul real ca proces copil. Launcher-ul folosește `taskkill /T`.
-6. **Pregătirea senzorilor ultrasonici dura 35 s.** Modelul simula fiecare din cele ~35 de milioane de ping-uri/zi în Python. Soluția: vectorizare cu numpy (bucla rulează doar peste citirile care contrazic starea) plus calcul pe toate nucleele. Durata a scăzut la ~5 s, cu rezultate identice.
+6. **Buclă infinită după miezul nopții simulat.**
+   - *Cauza:* după prima zi, `(86400 + t) - 86400` nu mai e exact `t` în virgulă mobilă, așa că programarea senzorului
+     întorcea la nesfârșit același moment pentru „următoarea schimbare”.
+   - *Efectul:* flota trimitea ~700 de mesaje/s și nu mai raporta nimic. A apărut abia la o rulare de peste 16 minute.
+   - *Soluția:* toleranță de 1 ms la căutare, plus un test de regresie.
+7. **Pregătirea senzorilor ultrasonici dura 35 s.** Modelul simula fiecare din cele ~35 de milioane de ping-uri/zi în Python. Soluția: vectorizare cu numpy (bucla rulează doar peste citirile care contrazic starea) plus calcul pe toate nucleele. Durata a scăzut la ~5 s, cu rezultate identice.
 
 ## Datele despre Cluj
 
@@ -251,5 +339,10 @@ Releul CubeSat e potrivit pentru agregate (numărul de mașini dintr-o parcare m
   ipoteze. Trebuie măsurate pe un prototip real, de exemplu JSN-SR04T + ESP32, cu un multimetru în serie.
 - Rețeaua live rulează pe localhost: latențele măsoară stiva software (UDP, MQTT, Python), nu propagarea radio.
 - Brokerul propriu nu are QoS 2, TLS sau persistență pe disc. În producție s-ar folosi Mosquitto cu TLS.
-- Cheia master e una de demo, scrisă în cod. Backend-ul nu are autentificare pentru API.
-- Aplicația mobilă nu a fost testată pe un dispozitiv real.
+- Cheia master a senzorilor e una de demo, scrisă în cod. Datele parcărilor publice sunt accesibile fără cont.
+- Piața: verificarea contului (email, telefon, număr de înmatriculare) e simulată, dintr-o apăsare. Sosirea și plecarea
+  se declară din aplicație; legarea lor de senzorul ultrasonic al locului ar fi pasul firesc următor.
+- Piața: comportamentul șoferilor și al gazdelor din simulare e ipotetic. Nu există date reale de utilizare.
+- Juridic: locurile de reședință închiriate de la primărie nu pot fi, de regulă, subînchiriate. Modelul are sens pentru
+  locuri aflate în proprietate (curți, garaje, parcări de firmă). Răspunderea pentru daune nu e tratată.
+- Aplicația mobilă a fost verificată în browser, nu pe un telefon.

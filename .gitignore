@@ -6,3 +6,5 @@ results/live_truth.json
 results/live_fleet.json
 results/*.tmp
 .pytest_cache/
+data/parksync_market.db
+data/osm_search_raw.json

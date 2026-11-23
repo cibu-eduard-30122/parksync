@@ -1,43 +1,74 @@
-// Starea globală a aplicației: adresa serverului, parcările (actualizate prin WebSocket), poziția, favoritele.
+// Starea aplicației: adresa serverului, sesiunea utilizatorului, parcările publice (WebSocket),
+// locurile private disponibile și poziția.
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import * as Location from 'expo-location';
+import * as SecureStore from 'expo-secure-store';
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { Platform } from 'react-native';
 
-import { api, defaultBaseUrl, wsUrl, type Lot, type Summary, type WsMessage } from './api';
+import { api, ApiError, defaultBaseUrl, wsUrl, type Lot, type MarketPin, type Summary, type User, type WsMessage } from './api';
 import { haversineM } from './format';
 
 const KEY_BASE = 'parksync.baseUrl';
-const KEY_FAVS = 'parksync.favorites';
+const KEY_TOKEN = 'parksync.token';
 /** Piața Unirii: folosită când utilizatorul nu dă acces la locație. */
-export const CLUJ_CENTER = { latitude: 46.77, longitude: 23.5895 };
+export const CLUJ_CENTER = { latitude: 46.7694, longitude: 23.5899 };
 
 export type Conn = 'connecting' | 'online' | 'offline';
+export interface LatLng {
+  latitude: number;
+  longitude: number;
+}
+
+// Tokenul de sesiune stă în Keystore-ul Android (SecureStore); pe web, doar pentru previzualizare, în localStorage.
+const tokenStore = {
+  get: async (): Promise<string | null> =>
+    Platform.OS === 'web' ? (typeof localStorage !== 'undefined' ? localStorage.getItem(KEY_TOKEN) : null) : SecureStore.getItemAsync(KEY_TOKEN),
+  set: async (v: string | null): Promise<void> => {
+    if (Platform.OS === 'web') {
+      if (typeof localStorage === 'undefined') return;
+      if (v) localStorage.setItem(KEY_TOKEN, v);
+      else localStorage.removeItem(KEY_TOKEN);
+    } else if (v) await SecureStore.setItemAsync(KEY_TOKEN, v);
+    else await SecureStore.deleteItemAsync(KEY_TOKEN);
+  },
+};
 
 interface Ctx {
+  ready: boolean;
   baseUrl: string;
   setBaseUrl: (url: string) => Promise<void>;
   conn: Conn;
   error: string | null;
-  lots: Lot[];
-  lotsById: Record<string, Lot>;
-  summary: Summary | null;
-  position: { latitude: number; longitude: number };
-  locationGranted: boolean;
-  refreshLocation: () => Promise<void>;
-  favorites: string[];
-  toggleFavorite: (id: string) => void;
   reload: () => void;
+  // sesiune
+  user: User | null;
+  token: string | null;
+  signIn: (email: string, password: string) => Promise<void>;
+  signUp: (name: string, email: string, password: string, plate: string) => Promise<void>;
+  signInDemo: () => Promise<void>;
+  signOut: () => Promise<void>;
+  refreshUser: () => Promise<void>;
+  setUser: (u: User) => void;
+  // date
+  lots: Lot[];
+  summary: Summary | null;
+  pins: MarketPin[];
+  position: LatLng;
+  locationGranted: boolean;
+  refreshLocation: () => Promise<LatLng>;
 }
 
 const ParkSyncContext = createContext<Ctx | null>(null);
 
-/** Cere permisiunea și citește poziția; nu atinge starea React (ca efectele să nu facă setState sincron). */
-async function readLocation(): Promise<{ granted: boolean; coords?: { latitude: number; longitude: number } }> {
+async function readLocation(): Promise<{ granted: boolean; coords?: LatLng }> {
   try {
     const { status } = await Location.requestForegroundPermissionsAsync();
     if (status !== 'granted') return { granted: false };
     const loc = await Location.getCurrentPositionAsync({ accuracy: Location.Accuracy.Balanced });
-    return { granted: true, coords: { latitude: loc.coords.latitude, longitude: loc.coords.longitude } };
+    // în afara Clujului (ex. previzualizare de pe alt calculator) rămânem pe centrul orașului
+    const inCluj = Math.abs(loc.coords.latitude - CLUJ_CENTER.latitude) < 0.12 && Math.abs(loc.coords.longitude - CLUJ_CENTER.longitude) < 0.2;
+    return { granted: true, coords: inCluj ? { latitude: loc.coords.latitude, longitude: loc.coords.longitude } : undefined };
   } catch {
     return { granted: false };
   }
@@ -45,45 +76,70 @@ async function readLocation(): Promise<{ granted: boolean; coords?: { latitude: 
 
 export function ParkSyncProvider({ children }: { children: ReactNode }) {
   const [baseUrl, setBase] = useState<string | null>(null);
+  const [token, setToken] = useState<string | null>(null);
+  const [user, setUser] = useState<User | null>(null);
+  const [ready, setReady] = useState(false);
   const [conn, setConn] = useState<Conn>('connecting');
   const [error, setError] = useState<string | null>(null);
   const [lotsById, setLotsById] = useState<Record<string, Lot>>({});
   const [summary, setSummary] = useState<Summary | null>(null);
-  const [position, setPosition] = useState(CLUJ_CENTER);
+  const [pins, setPins] = useState<MarketPin[]>([]);
+  const [position, setPosition] = useState<LatLng>(CLUJ_CENTER);
   const [locationGranted, setLocationGranted] = useState(false);
-  const [favorites, setFavorites] = useState<string[]>([]);
   const [epoch, setEpoch] = useState(0);
   const wsRef = useRef<WebSocket | null>(null);
 
-  // setări salvate
-  useEffect(() => {
-    (async () => {
-      const [b, f] = await Promise.all([AsyncStorage.getItem(KEY_BASE), AsyncStorage.getItem(KEY_FAVS)]);
-      setBase(b || defaultBaseUrl());
-      if (f) setFavorites(JSON.parse(f) as string[]);
-    })();
-  }, []);
-
-  const applyLocation = useCallback((r: Awaited<ReturnType<typeof readLocation>>) => {
-    setLocationGranted(r.granted);
-    if (r.coords) setPosition(r.coords);
-  }, []);
-
-  const refreshLocation = useCallback(async () => applyLocation(await readLocation()), [applyLocation]);
-
+  // pornire: adresa salvată + sesiunea salvată
   useEffect(() => {
     let alive = true;
-    readLocation().then((r) => alive && applyLocation(r));
+    (async () => {
+      const [b, t] = await Promise.all([AsyncStorage.getItem(KEY_BASE), tokenStore.get().catch(() => null)]);
+      const base = b || defaultBaseUrl();
+      let u: User | null = null;
+      if (t) {
+        try {
+          u = await api.me(base, t);
+        } catch (e) {
+          if (e instanceof ApiError && e.status === 401) await tokenStore.set(null);   // sesiune expirată
+        }
+      }
+      if (!alive) return;
+      setBase(base);
+      setToken(u ? t : null);
+      setUser(u);
+      setReady(true);
+    })();
     return () => {
       alive = false;
     };
-  }, [applyLocation]);
+  }, []);
 
-  // date: încărcare inițială prin REST, apoi actualizări prin WebSocket (cu reconectare)
+  const refreshLocation = useCallback(async () => {
+    const r = await readLocation();
+    setLocationGranted(r.granted);
+    if (r.coords) setPosition(r.coords);
+    return r.coords ?? CLUJ_CENTER;
+  }, []);
+
+  useEffect(() => {
+    let alive = true;
+    readLocation().then((r) => {
+      if (!alive) return;
+      setLocationGranted(r.granted);
+      if (r.coords) setPosition(r.coords);
+    });
+    return () => {
+      alive = false;
+    };
+  }, []);
+
+  // parcări publice: REST la pornire, apoi WebSocket cu reconectare; locuri private: la 30 s
   useEffect(() => {
     if (!baseUrl) return;
     let cancelled = false;
     let retry: ReturnType<typeof setTimeout> | undefined;
+    const loadPins = () => api.marketPins(baseUrl).then((p) => !cancelled && setPins(p), () => undefined);
+    const pinTimer = setInterval(loadPins, 30000);
 
     const connect = async () => {
       setConn('connecting');
@@ -93,10 +149,11 @@ export function ParkSyncProvider({ children }: { children: ReactNode }) {
         setLotsById(Object.fromEntries(lots.map((l) => [l.id, l])));
         setSummary(sum);
         setError(null);
+        loadPins();
       } catch {
         if (cancelled) return;
         setConn('offline');
-        setError(`Nu mă pot conecta la ${baseUrl}. Verifică adresa din Setări și că telefonul e în aceeași rețea Wi-Fi cu laptopul.`);
+        setError(`Nu găsesc serverul la ${baseUrl}.`);
         retry = setTimeout(connect, 5000);
         return;
       }
@@ -124,28 +181,47 @@ export function ParkSyncProvider({ children }: { children: ReactNode }) {
     connect();
     return () => {
       cancelled = true;
+      clearInterval(pinTimer);
       if (retry) clearTimeout(retry);
       wsRef.current?.close();
     };
   }, [baseUrl, epoch]);
 
+  const adopt = useCallback(async (r: { token: string; user: User }) => {
+    await tokenStore.set(r.token);
+    setToken(r.token);
+    setUser(r.user);
+  }, []);
+
+  const base = baseUrl ?? '';
+  const signIn = useCallback(async (email: string, password: string) => adopt(await api.login(base, { email, password })), [adopt, base]);
+  const signUp = useCallback(
+    async (name: string, email: string, password: string, plate: string) => adopt(await api.register(base, { name, email, password, plate })),
+    [adopt, base],
+  );
+  const signInDemo = useCallback(async () => adopt(await api.demo(base)), [adopt, base]);
+  const signOut = useCallback(async () => {
+    if (token) api.logout(base, token).catch(() => undefined);
+    await tokenStore.set(null);
+    setToken(null);
+    setUser(null);
+  }, [base, token]);
+  const refreshUser = useCallback(async () => {
+    if (token) setUser(await api.me(base, token));
+  }, [base, token]);
+
   const setBaseUrl = useCallback(async (url: string) => {
     const clean = url.trim().replace(/\/$/, '');
     await AsyncStorage.setItem(KEY_BASE, clean);
+    await tokenStore.set(null);          // sesiunea aparține serverului vechi
+    setToken(null);
+    setUser(null);
     setLotsById({});
     setSummary(null);
+    setPins([]);
     setBase(clean);
   }, []);
 
-  const toggleFavorite = useCallback((id: string) => {
-    setFavorites((prev) => {
-      const next = prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id];
-      AsyncStorage.setItem(KEY_FAVS, JSON.stringify(next));
-      return next;
-    });
-  }, []);
-
-  // distanța față de utilizator se calculează local, ca lista să nu depindă de server când te miști
   const lots = useMemo(
     () =>
       Object.values(lotsById)
@@ -155,19 +231,9 @@ export function ParkSyncProvider({ children }: { children: ReactNode }) {
   );
 
   const value: Ctx = {
-    baseUrl: baseUrl ?? '',
-    setBaseUrl,
-    conn,
-    error,
-    lots,
-    lotsById,
-    summary,
-    position,
-    locationGranted,
-    refreshLocation,
-    favorites,
-    toggleFavorite,
-    reload: () => setEpoch((e) => e + 1),
+    ready, baseUrl: base, setBaseUrl, conn, error, reload: () => setEpoch((e) => e + 1),
+    user, token, signIn, signUp, signInDemo, signOut, refreshUser, setUser,
+    lots, summary, pins, position, locationGranted, refreshLocation,
   };
   return <ParkSyncContext.Provider value={value}>{children}</ParkSyncContext.Provider>;
 }
@@ -176,9 +242,4 @@ export function useParkSync(): Ctx {
   const ctx = useContext(ParkSyncContext);
   if (!ctx) throw new Error('useParkSync trebuie folosit în ParkSyncProvider');
   return ctx;
-}
-
-/** Cea mai apropiată parcare cu cel puțin `minFree` locuri libere. */
-export function nearestFree(lots: Lot[], minFree = 3): Lot | undefined {
-  return lots.find((l) => l.live && l.free >= minFree);
 }

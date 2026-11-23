@@ -1,0 +1,182 @@
+// Profil: scorul de încredere explicat, creditele, verificările contului și setările de conexiune.
+import { Ionicons } from '@expo/vector-icons';
+import { useFocusEffect, useRouter } from 'expo-router';
+import { useCallback, useState } from 'react';
+import { ScrollView, StyleSheet, View } from 'react-native';
+import { SafeAreaView } from 'react-native-safe-area-context';
+
+import { Avatar, Button, Card, errorText, FadeIn, Field, Notice, Press, Row, ScoreRing, success, T, Tag } from '@/components/ui';
+import { api, defaultBaseUrl, type User } from '@/lib/api';
+import { credits, minutes } from '@/lib/format';
+import { useParkSync } from '@/lib/store';
+import { c, scoreColor, sp } from '@/lib/theme';
+
+export default function ProfileScreen() {
+  const router = useRouter();
+  const { user, refreshUser } = useParkSync();
+  useFocusEffect(useCallback(() => {
+    refreshUser().catch(() => undefined);
+  }, [refreshUser]));
+
+  return (
+    <SafeAreaView style={s.screen} edges={['top']}>
+      <ScrollView contentContainerStyle={s.wrap} keyboardShouldPersistTaps="handled">
+        <T v="display">Profil</T>
+        {user ? <Account user={user} /> : (
+          <Card style={{ gap: sp(3) }}>
+            <T v="h">Nu ești autentificat</T>
+            <T v="sub">Poți vedea harta și parcările publice. Pentru locuri private ai nevoie de cont, ca gazdele să știe cine le folosește locul.</T>
+            <Button label="Intră în cont sau creează unul" onPress={() => router.push('/auth')} />
+          </Card>
+        )}
+        <Server key={user?.id ?? 0} />
+        <T v="sub" style={{ textAlign: 'center' }}>
+          ParkSync, proiect la Rețele de Calculatoare, UTCN.{'\n'}Ocuparea parcărilor publice e simulată. Date hartă © OpenStreetMap.
+        </T>
+        <View style={{ height: sp(6) }} />
+      </ScrollView>
+    </SafeAreaView>
+  );
+}
+
+function Account({ user }: { user: User }) {
+  const router = useRouter();
+  const { baseUrl, token, setUser, signOut } = useParkSync();
+  const t = user.trust;
+  const [plate, setPlate] = useState(user.plate);
+  const [phone, setPhone] = useState(user.phone);
+  const [err, setErr] = useState<string | null>(null);
+  const [busy, setBusy] = useState<string | null>(null);
+
+  const update = async (name: string, body: Parameters<typeof api.updateMe>[2]) => {
+    if (!token) return;
+    setBusy(name);
+    setErr(null);
+    try {
+      setUser(await api.updateMe(baseUrl, token, body));
+      success();
+    } catch (e) {
+      setErr(errorText(e));
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const checks: { key: 'email' | 'phone' | 'plate'; label: string; value: string }[] = [
+    { key: 'email', label: 'Email', value: user.email },
+    { key: 'phone', label: 'Telefon', value: user.phone || 'necompletat' },
+    { key: 'plate', label: 'Număr de înmatriculare', value: user.plate || 'necompletat' },
+  ];
+
+  return (
+    <>
+      <FadeIn>
+        <Card pad={5} style={{ gap: sp(4) }}>
+          <View style={{ flexDirection: 'row', alignItems: 'center', gap: sp(3.5) }}>
+            <Avatar name={user.name} size={56} />
+            <View style={{ flex: 1 }}>
+              <T v="title">{user.name}</T>
+              <T v="sub">{user.email}</T>
+            </View>
+          </View>
+          <View style={{ flexDirection: 'row', alignItems: 'center', gap: sp(5) }}>
+            <ScoreRing ticks value={t.score} size={120} stroke={8} />
+            <View style={{ flex: 1, gap: 4 }}>
+              <T v="label">Scor de încredere</T>
+              <T v="title" color={scoreColor(t.score)}>{t.level}</T>
+              <T v="sub">Pleci cu {minutes(t.buffer_min)} înainte de întoarcerea gazdei.</T>
+            </View>
+          </View>
+          <View>
+            <Row k="Plecări la timp" v={t.on_time_pct === null ? 'încă nicio rezervare' : `${t.on_time_pct}% din ${t.completed}`} />
+            <Row k="Întârzieri" v={t.late ? `${t.late} (în medie ${t.avg_late_min} min)` : 'niciuna'} vColor={t.late ? c.warn : undefined} />
+            <Row k="Neprezentări" v={String(t.noshow)} vColor={t.noshow ? c.bad : undefined} />
+            <Row k="Nota de la gazde" v={t.rating ? `${t.rating.toFixed(1)} din 5 (${t.rating_n} note)` : 'fără note încă'} />
+            <Row k="Verificări" v={`${t.verified} din 3`} />
+          </View>
+          <View style={s.tip}>
+            <Ionicons name="trending-up" size={16} color={c.brand} />
+            <T v="sub" style={{ flex: 1 }}>{t.next_level_tip}</T>
+          </View>
+        </Card>
+      </FadeIn>
+
+      <FadeIn delay={60}>
+        <Press onPress={() => router.push('/wallet')}>
+          <Card style={{ flexDirection: 'row', alignItems: 'center', gap: sp(3) }}>
+            <View style={{ flex: 1 }}>
+              <T v="label">Credite</T>
+              <T v="num" color={c.brand}>{credits(user.wallet)}</T>
+              <T v="sub">Câștigi credite împrumutându-ți locul. Nu se cumpără și nu se schimbă în bani.</T>
+            </View>
+            <Ionicons name="chevron-forward" size={18} color={c.faint} />
+          </Card>
+        </Press>
+      </FadeIn>
+
+      <FadeIn delay={120}>
+        <Card style={{ gap: sp(3.5) }}>
+          <T v="h">Verificarea contului</T>
+          <T v="sub">Fiecare verificare adaugă puncte la scor și îi arată gazdei că ești cine spui că ești.</T>
+          {checks.map((ch) => (
+            <View key={ch.key} style={{ flexDirection: 'row', alignItems: 'center', gap: sp(3) }}>
+              <Ionicons name={user.verified[ch.key] ? 'checkmark-circle' : 'ellipse-outline'} size={22} color={user.verified[ch.key] ? c.brand : c.faint} />
+              <View style={{ flex: 1 }}>
+                <T v="strong">{ch.label}</T>
+                <T v="sub" numberOfLines={1}>{ch.value}</T>
+              </View>
+              {user.verified[ch.key] ? <Tag label="Verificat" tone="brand" /> : (
+                <Button small kind="secondary" label="Verifică" loading={busy === ch.key} onPress={() => update(ch.key, { verify: [ch.key] })} />
+              )}
+            </View>
+          ))}
+          <Field label="Număr de înmatriculare" value={plate} onChangeText={setPlate} autoCapitalize="characters" placeholder="CJ 01 ABC" />
+          <Field label="Telefon" value={phone} onChangeText={setPhone} keyboardType="phone-pad" placeholder="07xx xxx xxx" />
+          {err ? <Notice text={err} /> : null}
+          <Button small kind="secondary" label="Salvează datele" loading={busy === 'save'} disabled={plate === user.plate && phone === user.phone}
+            onPress={() => update('save', { ...(plate !== user.plate ? { plate } : {}), ...(phone !== user.phone ? { phone } : {}) })} />
+          <T v="sub">În acest prototip verificarea se face dintr-o apăsare; într-o versiune publică ar fi cod pe email/SMS și talonul mașinii.</T>
+        </Card>
+      </FadeIn>
+
+      <Button kind="ghost" icon="log-out" label="Ieși din cont" onPress={signOut} />
+    </>
+  );
+}
+
+function Server() {
+  const { baseUrl, setBaseUrl, conn } = useParkSync();
+  const [url, setUrl] = useState(baseUrl);
+  const [test, setTest] = useState<{ ok: boolean; text: string } | null>(null);
+  const check = async () => {
+    setTest({ ok: true, text: 'Se verifică…' });
+    try {
+      const sum = await api.summary(url.trim());
+      setTest({ ok: true, text: `Merge: ${sum.lots_live} parcări publice live.` });
+    } catch (e) {
+      setTest({ ok: false, text: errorText(e) });
+    }
+  };
+  return (
+    <Card style={{ gap: sp(3) }}>
+      <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }}>
+        <T v="h">Server</T>
+        <Tag label={conn === 'online' ? 'Conectat' : conn === 'offline' ? 'Deconectat' : 'Se conectează'} tone={conn === 'online' ? 'ok' : conn === 'offline' ? 'bad' : 'warn'} />
+      </View>
+      <Field label="Adresa backend-ului" value={url} onChangeText={setUrl} autoCapitalize="none" autoCorrect={false} keyboardType="url"
+        hint="Laptopul pe care rulează run_live.py --lan, în aceeași rețea Wi-Fi cu telefonul." />
+      {test ? <Notice tone={test.ok ? 'info' : 'bad'} text={test.text} /> : null}
+      <View style={{ flexDirection: 'row', gap: sp(2.5) }}>
+        <Button small kind="secondary" style={{ flex: 1 }} label="Testează" onPress={check} />
+        <Button small kind="secondary" style={{ flex: 1 }} label="Implicit" onPress={() => setUrl(defaultBaseUrl())} />
+        <Button small style={{ flex: 1 }} label="Salvează" disabled={url.trim() === baseUrl} onPress={() => setBaseUrl(url)} />
+      </View>
+    </Card>
+  );
+}
+
+const s = StyleSheet.create({
+  screen: { flex: 1, backgroundColor: c.bg },
+  wrap: { padding: sp(4), gap: sp(3.5), maxWidth: 640, width: '100%', alignSelf: 'center' },
+  tip: { flexDirection: 'row', gap: 10, backgroundColor: c.brandTint, borderRadius: 14, padding: sp(3.5) },
+});

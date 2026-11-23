@@ -14,6 +14,7 @@ API pentru aplicația mobilă:
   GET /api/nearest?lat=&lon=&min_free=   cele mai apropiate parcări cu locuri libere
   GET /api/alerts                        senzori obturați / baterie slabă / tăcuți, gateway-uri offline
   WS  /ws                                actualizări în timp real (parcări modificate + rezumat + metrici)
+Piața de locuri private (conturi, rezervări, potrivire): vezi market_api.py
 Dashboard / experimente: GET / , /api/geo, /api/metrics, /api/spots, POST /api/metrics/reset
 
 Rulare: python -m parksync_live.backend --host 0.0.0.0 --port 8080 --mqtt 127.0.0.1:1883
@@ -30,6 +31,8 @@ from fastapi.responses import FileResponse, JSONResponse
 
 from .common import DATA, ROOT, SimClock, age_ms, load_registry
 from .frame import seq_newer
+from .market import Market, MarketError
+from .market_api import build_router, hood_of, market_error_handler, seed_demo
 from .mqtt_client import MQTTClient
 from .sensors import HEARTBEAT_S
 
@@ -176,7 +179,7 @@ class State:
 
     def lot_full(self, lot: str, lat=None, lon=None):
         i = self.reg_lots[lot]
-        out = {"id": lot, "name": i["name"] or "Parcare fără nume", "lat": i["lat"], "lon": i["lon"], "src": i["src"],
+        out = {"id": lot, "name": i["name"] or f"Parcare în {hood_of(i['lat'], i['lon'])}", "lat": i["lat"], "lon": i["lon"], "src": i["src"],
                "mount": i["mount"] if i["src"] == "senzor" else None, "kind": i["kind"], "fee": i["fee"],
                "zone": i["zone"], **self.lot_view(lot)}
         if lat is not None and lon is not None:
@@ -241,8 +244,11 @@ class State:
                 "fleet": fleet}
 
 
-def create_app(clock: SimClock, mqtt_addr: str) -> FastAPI:
+def create_app(clock: SimClock, mqtt_addr: str, demo: bool = True, market_db=None) -> FastAPI:
     state = State(clock)
+    market = Market(market_db or DATA / "parksync_market.db")
+    if demo and seed_demo(market):
+        log.info("piața a fost populată cu date demo (gazde, locuri, istoric)")
     clients: set[WebSocket] = set()
 
     async def pusher():
@@ -250,6 +256,7 @@ def create_app(clock: SimClock, mqtt_addr: str) -> FastAPI:
             await asyncio.sleep(1)
             state.sample_history()
             state.flush_db()
+            market.sweep()                      # neprezentările la rezervări
             if not clients:
                 state.dirty.clear()
                 continue
@@ -277,8 +284,11 @@ def create_app(clock: SimClock, mqtt_addr: str) -> FastAPI:
         await mq.stop()
 
     app = FastAPI(title="ParkSync Cluj", lifespan=lifespan)
-    app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_methods=["GET", "POST"], allow_headers=["*"])
+    app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_methods=["*"], allow_headers=["*"])
     app.state.parksync = state
+    app.state.market = market
+    app.add_exception_handler(MarketError, market_error_handler)
+    app.include_router(build_router(market, state, demo))
     geo = json.loads((DATA / "parking_lots.geojson").read_text(encoding="utf-8"))
     geo["features"] = [f for f in geo["features"] if f["properties"]["id"] in state.reg_lots]
     for f in geo["features"]:
@@ -337,7 +347,7 @@ def create_app(clock: SimClock, mqtt_addr: str) -> FastAPI:
         m["mqtt_connected"] = app.state.mqtt.connected.is_set()
         return m
 
-    @app.get("/api/spots")
+    @app.get("/api/sensors/state")
     def api_spots():
         return {sid: s["occ"] for sid, s in state.spots.items() if not s["obstructed"]}
 
@@ -368,10 +378,11 @@ def main():
     ap.add_argument("--host", default="127.0.0.1", help="0.0.0.0 ca telefonul din rețeaua locală să se poată conecta")
     ap.add_argument("--port", type=int, default=8080)
     ap.add_argument("--mqtt", default="127.0.0.1:1883")
+    ap.add_argument("--no-demo", action="store_true", help="fără date demo și fără contul demo")
     SimClock.add_args(ap)
     a = ap.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(message)s")
-    uvicorn.run(create_app(SimClock.from_args(a), a.mqtt), host=a.host, port=a.port, log_level="warning")
+    uvicorn.run(create_app(SimClock.from_args(a), a.mqtt, demo=not a.no_demo), host=a.host, port=a.port, log_level="warning")
 
 
 if __name__ == "__main__":

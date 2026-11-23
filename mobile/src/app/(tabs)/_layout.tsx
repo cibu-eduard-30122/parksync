@@ -1,31 +1,39 @@
 import { Ionicons } from '@expo/vector-icons';
 import { Tabs } from 'expo-router';
-import type { ColorValue } from 'react-native';
+import { Platform, type ColorValue } from 'react-native';
 
-import { colors } from '@/lib/format';
+import { c, font } from '@/lib/theme';
 
 type IconName = keyof typeof Ionicons.glyphMap;
 
-// în RN 0.88 culoarea tab-ului e ColorValue (poate fi null), nu string
-function TabIcon({ name, color, size }: { name: IconName; color: ColorValue; size: number }) {
-  return <Ionicons name={name} size={size} color={typeof color === 'string' ? color : undefined} />;
+function TabIcon({ name, color, focused }: { name: IconName; color: ColorValue; focused: boolean }) {
+  const outline = `${name}-outline` as IconName;
+  return <Ionicons name={focused ? name : outline} size={23} color={typeof color === 'string' ? color : c.sub} />;
 }
 
 export default function TabLayout() {
   return (
     <Tabs
       screenOptions={{
-        tabBarActiveTintColor: colors.accent,
-        headerStyle: { backgroundColor: colors.card },
-        headerTitleStyle: { color: colors.ink },
+        headerShown: false,
+        tabBarActiveTintColor: c.brand,
+        tabBarActiveBackgroundColor: c.surface,
+        tabBarInactiveTintColor: c.faint,
+        tabBarLabelStyle: { fontFamily: font.semi, fontSize: 11, marginTop: 2 },
+        tabBarStyle: {
+          backgroundColor: c.surface,
+          borderTopColor: c.line,
+          borderTopWidth: 1,
+          height: Platform.OS === 'web' ? 68 : 64,
+          paddingTop: 8,
+          elevation: 0,
+        },
+        sceneStyle: { backgroundColor: c.bg },
       }}>
-      <Tabs.Screen
-        name="index"
-        options={{ title: 'Hartă', headerShown: false, tabBarIcon: (p) => <TabIcon name="map" {...p} /> }}
-      />
-      <Tabs.Screen name="list" options={{ title: 'În apropiere', tabBarIcon: (p) => <TabIcon name="list" {...p} /> }} />
-      <Tabs.Screen name="favorites" options={{ title: 'Favorite', tabBarIcon: (p) => <TabIcon name="star" {...p} /> }} />
-      <Tabs.Screen name="settings" options={{ title: 'Setări', tabBarIcon: (p) => <TabIcon name="settings" {...p} /> }} />
+      <Tabs.Screen name="index" options={{ title: 'Explorează', tabBarIcon: (p) => <TabIcon name="compass" {...p} /> }} />
+      <Tabs.Screen name="bookings" options={{ title: 'Rezervări', tabBarIcon: (p) => <TabIcon name="time" {...p} /> }} />
+      <Tabs.Screen name="host" options={{ title: 'Locul meu', tabBarIcon: (p) => <TabIcon name="key" {...p} /> }} />
+      <Tabs.Screen name="profile" options={{ title: 'Profil', tabBarIcon: (p) => <TabIcon name="person" {...p} /> }} />
     </Tabs>
   );
 }

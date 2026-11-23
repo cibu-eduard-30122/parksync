@@ -1,124 +1,366 @@
+// Componentele de bază ale interfeței ParkSync.
 import { Ionicons } from '@expo/vector-icons';
-import { Linking, Platform, Pressable, StyleSheet, Text, View } from 'react-native';
+import * as Haptics from 'expo-haptics';
+import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
+import {
+  ActivityIndicator, Animated, Easing, Platform, Pressable, StyleSheet, Text, TextInput, View,
+  type StyleProp, type TextInputProps, type TextProps, type TextStyle, type ViewStyle,
+} from 'react-native';
+import Svg, { Circle, Line } from 'react-native-svg';
 
-import type { Lot, LotDetail } from '@/lib/api';
-import { ago, colors, formatDistance, hhmm, lotColor, lotTitle, sourceLabel } from '@/lib/format';
-import type { Conn } from '@/lib/store';
+import { ApiError } from '@/lib/api';
+import { initials } from '@/lib/format';
+import { c, font, lift, r, scoreColor, sp } from '@/lib/theme';
 
-export function FreeBadge({ lot, size = 'md' }: { lot: Pick<Lot, 'free' | 'cap' | 'live'>; size?: 'md' | 'lg' }) {
-  const big = size === 'lg';
-  return (
-    <View style={[styles.badge, { backgroundColor: lotColor(lot) }, big && styles.badgeLg]}>
-      <Text style={[styles.badgeNum, big && styles.badgeNumLg]}>{lot.live ? lot.free : '–'}</Text>
-      <Text style={[styles.badgeCap, big && { fontSize: 13 }]}>{lot.live ? `din ${lot.cap}` : 'fără date'}</Text>
-    </View>
-  );
+export type IconName = keyof typeof Ionicons.glyphMap;
+
+// ---------------------------------------------------------------- text
+// Scara: 13.5 / 15 / 17 / 24 / 32, plus cifrele mari în varianta îngustă (ca pe indicatoare).
+const TEXT: Record<string, TextStyle> = {
+  display: { fontFamily: font.headBold, fontSize: 32, lineHeight: 36, letterSpacing: -0.2, color: c.text },
+  title: { fontFamily: font.headBold, fontSize: 24, lineHeight: 28, color: c.text },
+  h: { fontFamily: font.semi, fontSize: 17, lineHeight: 23, color: c.text },
+  body: { fontFamily: font.body, fontSize: 15, lineHeight: 22, color: c.text },
+  strong: { fontFamily: font.semi, fontSize: 15, lineHeight: 22, color: c.text },
+  sub: { fontFamily: font.body, fontSize: 13.5, lineHeight: 19, color: c.sub },
+  label: { fontFamily: font.medium, fontSize: 13.5, lineHeight: 19, color: c.sub },
+  num: { fontFamily: font.num, fontSize: 30, lineHeight: 32, color: c.text, fontVariant: ['tabular-nums'] },
+};
+
+export function T({ v = 'body', color, style, ...rest }: TextProps & { v?: keyof typeof TEXT; color?: string }) {
+  return <Text {...rest} style={[TEXT[v], color ? { color } : null, style]} />;
 }
 
-export function LotCard({ lot, onPress, favorite }: { lot: Lot; onPress: () => void; favorite?: boolean }) {
+// ---------------------------------------------------------------- mișcare
+export function tap() {
+  if (Platform.OS !== 'web') Haptics.selectionAsync().catch(() => undefined);
+}
+
+export function success() {
+  if (Platform.OS !== 'web') Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => undefined);
+}
+
+/** Apăsare cu răspuns fizic: elementul se strânge puțin și revine cu un arc. */
+export function Press({ children, onPress, disabled, style, outerStyle, scaleTo = 0.975, label }: {
+  children: ReactNode; onPress?: () => void; disabled?: boolean; style?: StyleProp<ViewStyle>;
+  /** Stilul de așezare (flex, lățime) al zonei apăsabile; `style` e aspectul conținutului. */
+  outerStyle?: StyleProp<ViewStyle>; scaleTo?: number; label?: string;
+}) {
+  const [scale] = useState(() => new Animated.Value(1));
+  const to = (v: number) => Animated.spring(scale, { toValue: v, useNativeDriver: true, speed: 30, bounciness: 4 }).start();
   return (
-    <Pressable onPress={onPress} style={({ pressed }) => [styles.card, pressed && { opacity: 0.7 }]}>
-      <FreeBadge lot={lot} />
-      <View style={{ flex: 1, gap: 2 }}>
-        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
-          <Text style={styles.cardTitle} numberOfLines={1}>{lotTitle(lot)}</Text>
-          {favorite ? <Ionicons name="star" size={14} color={colors.mid} /> : null}
-        </View>
-        <Text style={styles.muted} numberOfLines={1}>
-          {formatDistance(lot.dist_m)} · {sourceLabel(lot.src, lot.mount)}
-        </Text>
-        <Text style={styles.muted}>
-          {lot.fee === 'yes' ? 'cu plată · ' : lot.fee === 'no' ? 'gratuit · ' : ''}actualizat {ago(lot.age_s)}
-          {lot.defect ? ` · ${lot.defect} senzor(i) defect` : ''}
-        </Text>
-      </View>
-      <Ionicons name="chevron-forward" size={18} color={colors.muted} />
+    <Pressable
+      accessibilityRole="button"
+      accessibilityLabel={label}
+      disabled={disabled}
+      style={outerStyle}
+      onPressIn={() => to(scaleTo)}
+      onPressOut={() => to(1)}
+      onPress={() => {
+        tap();
+        onPress?.();
+      }}>
+      <Animated.View style={[style, { transform: [{ scale }] }, disabled ? { opacity: 0.4 } : null]}>{children}</Animated.View>
     </Pressable>
   );
 }
 
-export function ConnBanner({ conn, error, onRetry }: { conn: Conn; error: string | null; onRetry: () => void }) {
-  if (conn === 'online') return null;
+/** Grupare simplă. Conținutul apare direct: mișcarea e păstrată pentru ce răspunde la o acțiune. */
+export function FadeIn({ children, style }: { children: ReactNode; delay?: number; style?: StyleProp<ViewStyle> }) {
+  return <View style={style}>{children}</View>;
+}
+
+/** Singura intrare animată din aplicație: foaia de jos a ecranului principal urcă o dată, la deschidere. */
+export function Rise({ children, style }: { children: ReactNode; style?: StyleProp<ViewStyle> }) {
+  const [a] = useState(() => new Animated.Value(0));
+  useEffect(() => {
+    Animated.timing(a, { toValue: 1, duration: 520, easing: Easing.out(Easing.cubic), useNativeDriver: true }).start();
+  }, [a]);
   return (
-    <Pressable onPress={onRetry} style={[styles.banner, conn === 'offline' ? styles.bannerBad : styles.bannerWait]}>
-      <Ionicons name={conn === 'offline' ? 'cloud-offline' : 'sync'} size={16} color={colors.ink} />
-      <Text style={{ flex: 1, color: colors.ink, fontSize: 13 }}>
-        {conn === 'offline' ? error ?? 'Fără conexiune la server. Atinge pentru a reîncerca.' : 'Se conectează la ParkSync…'}
-      </Text>
-    </Pressable>
+    <Animated.View style={[style, { opacity: a, transform: [{ translateY: a.interpolate({ inputRange: [0, 1], outputRange: [36, 0] }) }] }]}>
+      {children}
+    </Animated.View>
   );
 }
 
-const SPOT_COLOR = { liber: colors.free, ocupat: colors.full, defect: colors.defect, necunoscut: colors.none };
-
-export function SpotGrid({ spots }: { spots: LotDetail['spots'] }) {
-  const count = (s: keyof typeof SPOT_COLOR) => spots.filter((x) => x.state === s).length;
+// ---------------------------------------------------------------- butoane
+export function Button({ label, onPress, kind = 'primary', icon, loading, disabled, style, small }: {
+  label: string; onPress?: () => void; kind?: 'primary' | 'secondary' | 'ghost' | 'danger' | 'time'; icon?: IconName;
+  loading?: boolean; disabled?: boolean; style?: StyleProp<ViewStyle>; small?: boolean;
+}) {
+  const fg = kind === 'primary' ? c.onInk : kind === 'danger' ? c.bad : kind === 'time' ? c.onTime : c.text;
   return (
-    <View>
-      <View style={styles.grid}>
-        {spots.map((s) => (
-          <View key={s.sid} style={[styles.cell, { backgroundColor: SPOT_COLOR[s.state] }]} />
-        ))}
-      </View>
-      <View style={styles.legend}>
-        {(['liber', 'ocupat', 'defect', 'necunoscut'] as const).map((k) =>
-          count(k) || k === 'liber' || k === 'ocupat' ? (
-            <View key={k} style={styles.legendItem}>
-              <View style={[styles.legendDot, { backgroundColor: SPOT_COLOR[k] }]} />
-              <Text style={styles.muted}>{k} {count(k)}</Text>
-            </View>
-          ) : null,
-        )}
-      </View>
+    <Press onPress={onPress} disabled={disabled || loading} label={label} outerStyle={style}
+      style={[s.btn, small && s.btnSmall, kind === 'primary' && { backgroundColor: c.ink }, kind === 'secondary' && { backgroundColor: c.sunken },
+        kind === 'ghost' && { borderWidth: 1, borderColor: c.line, backgroundColor: c.surface }, kind === 'danger' && { backgroundColor: c.badTint },
+        kind === 'time' && { backgroundColor: c.time }]}>
+      {loading ? <ActivityIndicator color={fg} /> : (
+        <>
+          {icon ? <Ionicons name={icon} size={small ? 16 : 18} color={fg} /> : null}
+          <Text style={[s.btnText, small && { fontSize: 14.5 }, { color: fg }]}>{label}</Text>
+        </>
+      )}
+    </Press>
+  );
+}
+
+export function IconButton({ icon, onPress, label, tone = 'surface', floating }: {
+  icon: IconName; onPress?: () => void; label: string; tone?: 'surface' | 'ink'; floating?: boolean;
+}) {
+  return (
+    <Press onPress={onPress} label={label}
+      style={[s.iconBtn, tone === 'ink' ? { backgroundColor: c.ink } : floating ? null : { borderWidth: 1, borderColor: c.line }, floating && lift(1)]}>
+      <Ionicons name={icon} size={20} color={tone === 'ink' ? c.onInk : c.text} />
+    </Press>
+  );
+}
+
+export function Chip({ label, active, onPress, icon, floating }: { label: string; active?: boolean; onPress?: () => void; icon?: IconName; floating?: boolean }) {
+  return (
+    <Press onPress={onPress} label={label} scaleTo={0.96}
+      style={[s.chip, floating ? lift(1) : { borderWidth: 1, borderColor: c.line }, active && { backgroundColor: c.ink, borderColor: c.ink }]}>
+      {icon ? <Ionicons name={icon} size={14} color={active ? c.onInk : c.sub} /> : null}
+      <Text style={[s.chipText, active && { color: c.onInk }]}>{label}</Text>
+    </Press>
+  );
+}
+
+export function Segmented<V extends string | number>({ options, value, onChange }: {
+  options: { value: V; label: string }[]; value: V; onChange: (v: V) => void;
+}) {
+  return (
+    <View style={s.seg}>
+      {options.map((o) => (
+        <Pressable key={String(o.value)} style={[s.segItem, o.value === value && s.segOn]} accessibilityRole="button"
+          onPress={() => {
+            tap();
+            onChange(o.value);
+          }}>
+          <Text style={[s.segText, o.value === value && { color: c.text, fontFamily: font.semi }]}>{o.label}</Text>
+        </Pressable>
+      ))}
     </View>
   );
 }
 
-export function HistoryBars({ history }: { history: LotDetail['history'] }) {
-  if (history.length < 2) return <Text style={styles.muted}>Istoricul se adună la fiecare 15 minute simulate.</Text>;
-  const first = history[0], last = history[history.length - 1];
+// ---------------------------------------------------------------- suprafețe
+export function Card({ children, style, pad = 4 }: { children: ReactNode; style?: StyleProp<ViewStyle>; pad?: number }) {
+  return <View style={[s.card, { padding: sp(pad) }, style]}>{children}</View>;
+}
+
+/** Listă grupată: un singur fundal, rândurile despărțite de linii fine. */
+export function Group({ children, style }: { children: ReactNode; style?: StyleProp<ViewStyle> }) {
+  const items = (Array.isArray(children) ? children.flat() : [children]).filter(Boolean);
   return (
-    <View>
-      <View style={styles.bars}>
-        {history.map((h) => (
-          <View key={h.sim_t} style={[styles.bar, { height: `${Math.max(3, (100 * h.free) / Math.max(h.cap, 1))}%` }]} />
-        ))}
-      </View>
-      <View style={{ flexDirection: 'row', justifyContent: 'space-between' }}>
-        <Text style={styles.muted}>{hhmm(first.sim_t)}</Text>
-        <Text style={styles.muted}>{hhmm(last.sim_t)}</Text>
-      </View>
+    <View style={[s.group, style]}>
+      {items.map((ch, i) => (
+        <View key={i} style={i > 0 ? { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: c.line } : null}>{ch}</View>
+      ))}
     </View>
   );
 }
 
-export function openNavigation(lat: number, lon: number) {
-  const url = Platform.OS === 'android' ? `google.navigation:q=${lat},${lon}` : `maps://?daddr=${lat},${lon}`;
-  Linking.openURL(url).catch(() =>
-    Linking.openURL(`https://www.google.com/maps/dir/?api=1&destination=${lat},${lon}&travelmode=driving`),
+export type Tone = 'muted' | 'brand' | 'ok' | 'warn' | 'bad' | 'time';
+const TONES: Record<Tone, [string, string]> = {
+  muted: [c.sunken, c.sub], brand: [c.brandTint, c.brandText], ok: [c.okTint, c.ok], warn: [c.warnTint, c.warn],
+  bad: [c.badTint, c.bad], time: [c.time, c.onTime],
+};
+
+export function Tag({ label, tone = 'muted', icon }: { label: string; tone?: Tone; icon?: IconName }) {
+  const [bg, fg] = TONES[tone];
+  return (
+    <View style={[s.tag, { backgroundColor: bg }]}>
+      {icon ? <Ionicons name={icon} size={12} color={fg} /> : null}
+      <Text style={[s.tagText, { color: fg }]}>{label}</Text>
+    </View>
   );
 }
 
-export const styles = StyleSheet.create({
-  muted: { color: colors.muted, fontSize: 13 },
-  card: {
-    flexDirection: 'row', alignItems: 'center', gap: 12, backgroundColor: colors.card, borderRadius: 14,
-    padding: 12, borderWidth: StyleSheet.hairlineWidth, borderColor: colors.line,
-  },
-  cardTitle: { fontSize: 16, fontWeight: '600', color: colors.ink, flexShrink: 1 },
-  badge: { width: 56, height: 56, borderRadius: 12, alignItems: 'center', justifyContent: 'center' },
-  badgeLg: { width: 96, height: 96, borderRadius: 20 },
-  badgeNum: { color: '#fff', fontWeight: '800', fontSize: 20, fontVariant: ['tabular-nums'] },
-  badgeNumLg: { fontSize: 40 },
-  badgeCap: { color: '#fff', fontSize: 11, opacity: 0.9 },
-  banner: { flexDirection: 'row', alignItems: 'center', gap: 8, padding: 10, borderRadius: 12, margin: 12, marginBottom: 0 },
-  bannerBad: { backgroundColor: '#FEE2E2' },
-  bannerWait: { backgroundColor: '#E0F2FE' },
-  grid: { flexDirection: 'row', flexWrap: 'wrap', gap: 4 },
-  cell: { width: 16, height: 16, borderRadius: 4 },
-  legend: { flexDirection: 'row', flexWrap: 'wrap', gap: 12, marginTop: 10 },
-  legendItem: { flexDirection: 'row', alignItems: 'center', gap: 4 },
-  legendDot: { width: 10, height: 10, borderRadius: 3 },
-  bars: { flexDirection: 'row', alignItems: 'flex-end', gap: 2, height: 64, marginBottom: 4 },
-  bar: { flex: 1, backgroundColor: '#93C5FD', borderTopLeftRadius: 2, borderTopRightRadius: 2 },
+export function Row({ k, v, vColor }: { k: string; v: string; vColor?: string }) {
+  return (
+    <View style={s.row}>
+      <T v="sub" style={{ fontSize: 15 }}>{k}</T>
+      <T v="strong" color={vColor} style={{ flexShrink: 1, textAlign: 'right' }}>{v}</T>
+    </View>
+  );
+}
+
+export function Notice({ text, tone = 'bad', icon }: { text: string; tone?: 'bad' | 'warn' | 'info'; icon?: IconName }) {
+  const fg = tone === 'bad' ? c.bad : tone === 'warn' ? c.warn : c.brandText;
+  const bg = tone === 'bad' ? c.badTint : tone === 'warn' ? c.warnTint : c.brandTint;
+  return (
+    <View style={[s.notice, { backgroundColor: bg }]}>
+      <Ionicons name={icon ?? (tone === 'info' ? 'information-circle' : 'alert-circle')} size={18} color={fg} style={{ marginTop: 1 }} />
+      <T v="body" style={{ flex: 1, fontSize: 14, lineHeight: 20 }}>{text}</T>
+    </View>
+  );
+}
+
+export function Empty({ icon, title, text, action }: { icon: IconName; title: string; text: string; action?: ReactNode }) {
+  return (
+    <View style={s.empty}>
+      <Ionicons name={icon} size={30} color={c.faint} />
+      <T v="h" style={{ textAlign: 'center', marginTop: 4 }}>{title}</T>
+      <T v="sub" style={{ textAlign: 'center', maxWidth: 300, fontSize: 15, lineHeight: 21 }}>{text}</T>
+      {action ? <View style={{ marginTop: sp(2) }}>{action}</View> : null}
+    </View>
+  );
+}
+
+export function Loading() {
+  return <View style={s.empty}><ActivityIndicator color={c.brand} /></View>;
+}
+
+// ---------------------------------------------------------------- identitate și încredere
+export function Avatar({ name, size = 44 }: { name: string; size?: number }) {
+  return (
+    <View style={[s.avatar, { width: size, height: size, borderRadius: size / 2 }]}>
+      <Text style={{ fontFamily: font.semi, fontSize: size * 0.38, color: c.sub }}>{initials(name)}</Text>
+    </View>
+  );
+}
+
+/** Inel de progres (0-100). Cu `ticks`, devine un disc de parcare: 12 gradații, ca un cadran. */
+export function ScoreRing({ value, size = 56, stroke = 5, color, children, ticks }: {
+  value: number; size?: number; stroke?: number; color?: string; children?: ReactNode; ticks?: boolean;
+}) {
+  const inset = ticks ? 10 : 0;
+  const rad = (size - stroke) / 2 - inset, circ = 2 * Math.PI * rad;
+  const col = color ?? scoreColor(value);
+  const mid = size / 2;
+  return (
+    <View style={{ width: size, height: size, alignItems: 'center', justifyContent: 'center' }}>
+      <Svg width={size} height={size} style={StyleSheet.absoluteFill}>
+        {ticks ? Array.from({ length: 12 }, (_, i) => {
+          const ang = (i * Math.PI) / 6, long = i % 3 === 0;
+          const r1 = mid - 1, r2 = mid - (long ? 7 : 4);
+          return <Line key={i} x1={mid + r1 * Math.sin(ang)} y1={mid - r1 * Math.cos(ang)} x2={mid + r2 * Math.sin(ang)} y2={mid - r2 * Math.cos(ang)}
+            stroke={long ? c.sub : c.line} strokeWidth={long ? 2 : 1.5} strokeLinecap="round" />;
+        }) : null}
+        <Circle cx={mid} cy={mid} r={rad} stroke={c.sunken} strokeWidth={stroke} fill="none" />
+        <Circle cx={mid} cy={mid} r={rad} stroke={col} strokeWidth={stroke} fill="none" strokeLinecap="round"
+          strokeDasharray={`${circ} ${circ}`} strokeDashoffset={circ * (1 - Math.max(0, Math.min(100, value)) / 100)}
+          transform={`rotate(-90 ${mid} ${mid})`} />
+      </Svg>
+      {children ?? <Text style={{ fontFamily: font.num, fontSize: size * 0.36, color: c.text, fontVariant: ['tabular-nums'] }}>{Math.round(value)}</Text>}
+    </View>
+  );
+}
+
+export function Stars({ value, onChange, size = 32 }: { value: number; onChange?: (n: number) => void; size?: number }) {
+  return (
+    <View style={{ flexDirection: 'row', gap: 6 }}>
+      {[1, 2, 3, 4, 5].map((n) => (
+        <Pressable key={n} disabled={!onChange} accessibilityLabel={`${n} stele`} onPress={() => {
+          tap();
+          onChange?.(n);
+        }}>
+          <Ionicons name={n <= value ? 'star' : 'star-outline'} size={size} color={n <= value ? c.time : c.faint} />
+        </Pressable>
+      ))}
+    </View>
+  );
+}
+
+// ---------------------------------------------------------------- formulare
+/** În browser, câmpurile primesc un contur implicit la focus; îl înlocuim cu bordura noastră. */
+export const WEB_NO_OUTLINE = (Platform.OS === 'web' ? { outlineStyle: 'none' } : null) as TextStyle | null;
+
+export function Field({ label, hint, error, style, ...rest }: TextInputProps & { label: string; hint?: string; error?: string | null }) {
+  const [focus, setFocus] = useState(false);
+  return (
+    <View style={{ gap: 6 }}>
+      <T v="label">{label}</T>
+      <TextInput
+        placeholderTextColor={c.faint}
+        selectionColor={c.brand}
+        {...rest}
+        onFocus={(e) => {
+          setFocus(true);
+          rest.onFocus?.(e);
+        }}
+        onBlur={(e) => {
+          setFocus(false);
+          rest.onBlur?.(e);
+        }}
+        style={[s.input, WEB_NO_OUTLINE, focus && { borderColor: c.brand }, error ? { borderColor: c.bad } : null, style]}
+      />
+      {error ? <T v="sub" color={c.bad}>{error}</T> : hint ? <T v="sub">{hint}</T> : null}
+    </View>
+  );
+}
+
+export function Stepper({ value, onChange, min, max, step, format }: {
+  value: number; onChange: (v: number) => void; min: number; max: number; step: number; format: (v: number) => string;
+}) {
+  const set = (v: number) => onChange(Math.max(min, Math.min(max, Math.round(v / step) * step)));
+  return (
+    <View style={s.stepper}>
+      <IconButton icon="remove" label="Mai puțin" onPress={() => set(value - step)} />
+      <Text style={s.stepperValue}>{format(value)}</Text>
+      <IconButton icon="add" label="Mai mult" onPress={() => set(value + step)} />
+    </View>
+  );
+}
+
+// ---------------------------------------------------------------- date
+export function errorText(e: unknown): string {
+  return e instanceof ApiError ? e.message : e instanceof Error ? e.message : 'A apărut o eroare neașteptată.';
+}
+
+/** Încarcă date asincron; `reload()` le reîncarcă fără să golească ecranul. */
+export function useLoad<D>(fn: () => Promise<D>, deps: unknown[]): { data: D | null; error: string | null; loading: boolean; reload: () => void } {
+  const [st, setSt] = useState<{ data: D | null; error: string | null; loading: boolean }>({ data: null, error: null, loading: true });
+  const [tick, setTick] = useState(0);
+  const fnRef = useRef(fn);
+  useEffect(() => {
+    fnRef.current = fn;
+  });
+  useEffect(() => {
+    let alive = true;
+    fnRef.current().then(
+      (data) => alive && setSt({ data, error: null, loading: false }),
+      (e) => alive && setSt((p) => ({ data: p.data, error: errorText(e), loading: false })),
+    );
+    return () => {
+      alive = false;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [tick, ...deps]);
+  const reload = useCallback(() => setTick((t) => t + 1), []);
+  return { ...st, reload };
+}
+
+/** Timpul curent (secunde Unix), actualizat periodic: pentru numărători inverse. */
+export function useNow(everyMs = 1000): number {
+  const [now, setNow] = useState(() => Date.now() / 1000);
+  useEffect(() => {
+    const t = setInterval(() => setNow(Date.now() / 1000), everyMs);
+    return () => clearInterval(t);
+  }, [everyMs]);
+  return now;
+}
+
+const s = StyleSheet.create({
+  btn: { height: 52, borderRadius: r.m, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 8, paddingHorizontal: sp(5) },
+  btnSmall: { height: 40, borderRadius: r.s, paddingHorizontal: sp(3.5) },
+  btnText: { fontFamily: font.semi, fontSize: 16 },
+  iconBtn: { width: 44, height: 44, borderRadius: 22, backgroundColor: c.surface, alignItems: 'center', justifyContent: 'center' },
+  chip: { flexDirection: 'row', alignItems: 'center', gap: 6, height: 36, paddingHorizontal: sp(3.5), borderRadius: r.pill, backgroundColor: c.surface },
+  chipText: { fontFamily: font.medium, fontSize: 14.5, color: c.text },
+  seg: { flexDirection: 'row', backgroundColor: c.sunken, borderRadius: r.s + 3, padding: 3 },
+  segItem: { flex: 1, height: 36, alignItems: 'center', justifyContent: 'center', borderRadius: r.s },
+  segOn: { backgroundColor: c.surface, ...lift(1) },
+  segText: { fontFamily: font.medium, fontSize: 14.5, color: c.sub },
+  card: { backgroundColor: c.surface, borderRadius: r.l },
+  group: { backgroundColor: c.surface, borderRadius: r.l, overflow: 'hidden' },
+  tag: { flexDirection: 'row', alignItems: 'center', gap: 4, paddingHorizontal: 8, height: 24, borderRadius: r.xs },
+  tagText: { fontFamily: font.medium, fontSize: 12.5 },
+  row: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'flex-start', gap: sp(4), paddingVertical: 8 },
+  notice: { flexDirection: 'row', gap: 10, alignItems: 'flex-start', padding: sp(3.5), borderRadius: r.m },
+  empty: { flex: 1, alignItems: 'center', justifyContent: 'center', padding: sp(8), gap: 6, minHeight: 240 },
+  avatar: { backgroundColor: c.sunken, alignItems: 'center', justifyContent: 'center' },
+  input: { height: 50, borderRadius: r.m, borderWidth: 1, borderColor: c.line, backgroundColor: c.surface, paddingHorizontal: sp(3.5), color: c.text, fontFamily: font.body, fontSize: 16 },
+  stepper: { flexDirection: 'row', alignItems: 'center', gap: sp(2) },
+  stepperValue: { minWidth: 70, textAlign: 'center', fontFamily: font.num, fontSize: 24, color: c.text, fontVariant: ['tabular-nums'] },
 });

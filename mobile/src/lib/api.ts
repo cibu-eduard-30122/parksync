@@ -1,10 +1,10 @@
-// Client pentru API-ul backend-ului ParkSync (parksync_live/backend.py).
+// Client pentru backend-ul ParkSync: parcări publice live (backend.py) și piața de locuri private (market_api.py).
 import Constants from 'expo-constants';
+import { Platform } from 'react-native';
 
+// ---------------------------------------------------------------- parcări publice
 export type Source = 'senzor' | 'bariera' | 'satelit';
-export type Mount = 'stalp' | 'sol' | null;
 
-/** Partea care se schimbă în timp real (vine și prin WebSocket). */
 export interface LotLive {
   free: number;
   cap: number;
@@ -21,7 +21,7 @@ export interface Lot extends LotLive {
   lat: number;
   lon: number;
   src: Source;
-  mount: Mount;
+  mount: 'stalp' | 'sol' | null;
   kind: string;
   fee: string;
   zone: string;
@@ -50,12 +50,205 @@ export interface WsMessage {
   summary?: Summary;
 }
 
+// ---------------------------------------------------------------- piața de locuri private
+export interface Trust {
+  score: number;
+  level: string;
+  on_time_pct: number | null;
+  completed: number;
+  late: number;
+  noshow: number;
+  avg_late_min: number;
+  rating: number | null;
+  rating_n: number;
+  verified: number;
+  buffer_min: number;
+  late_prob_pct: number;
+  next_level_tip: string;
+}
+
+export interface User {
+  id: number;
+  name: string;
+  email: string;
+  plate: string;
+  phone: string;
+  wallet: number;
+  member_since: number;
+  driver_score: number;
+  driver_level: string;
+  host_score: number;
+  host_rating: number | null;
+  host_rating_n: number;
+  hosted: number;
+  trips: number;
+  verified: { email: boolean; phone: boolean; plate: boolean };
+  trust: Trust;
+}
+
+export interface HostCard {
+  id: number;
+  name: string;
+  host_score: number;
+  host_rating: number | null;
+  host_rating_n: number;
+  hosted: number;
+  verified: { email: boolean; phone: boolean; plate: boolean };
+  member_since: number;
+}
+
+export interface Window {
+  days: number[];
+  start: string;
+  end: string;
+}
+
+export interface Quote {
+  ok: boolean;
+  reason?: string;
+  start_ts: number;
+  end_ts: number;
+  price: number;
+  host_returns_ts?: number;
+  buffer_min?: number;
+  latest_end_ts?: number;
+}
+
+export interface Spot {
+  id: number;
+  title: string;
+  kind: string;
+  covered: boolean;
+  ev: boolean;
+  price: number;
+  min_trust: number;
+  active: boolean;
+  lat: number;
+  lon: number;
+  exact: boolean;
+  address: string;
+  access_notes: string | null;
+  windows: Window[];
+  host: HostCard;
+  mine: boolean;
+  quote?: Quote;
+  reviews?: { stars: number; comment: string; ts: number; by: string }[];
+}
+
+export interface MySpot extends Spot {
+  completed: number;
+  earned: number;
+  next_booking: Booking | null;
+}
+
+export type BookingStatus = 'confirmed' | 'active' | 'completed' | 'cancelled' | 'cancelled_host' | 'no_show';
+
+export interface Booking {
+  id: number;
+  role: 'driver' | 'host';
+  status: BookingStatus;
+  phase: BookingStatus | 'overdue';
+  start_ts: number;
+  end_ts: number;
+  host_returns_ts: number;
+  buffer_min: number;
+  price: number;
+  late_fee: number;
+  late_min: number;
+  checkin_ts: number | null;
+  checkout_ts: number | null;
+  can_review: boolean;
+  can_cancel: boolean;
+  free_cancel: boolean;
+  plate?: string;
+  spot: { id: number; title: string; kind: string; lat: number; lon: number; address: string; access_notes: string | null; price: number };
+  other: { id: number; name: string; score: number; rating: number | null };
+}
+
+export interface MatchOption {
+  type: 'private' | 'public';
+  id: number | string;
+  title: string;
+  kind: string | null;
+  lat: number;
+  lon: number;
+  walk_min: number;
+  dist_m: number;
+  price_total: number;
+  price_hour: number;
+  price_estimated?: boolean;
+  certainty: number;
+  cost_min: number;
+  score: number;
+  reasons: string[];
+  badge?: string;
+  buffer_min?: number;
+  latest_end_ts?: number;
+  host_returns_ts?: number;
+  host?: { name: string; score: number; rating: number | null; hosted: number };
+  free?: number;
+  cap?: number;
+  covered?: boolean;
+  ev?: boolean;
+}
+
+export interface MatchResult {
+  start_ts: number;
+  end_ts: number;
+  options: MatchOption[];
+  your_buffer_min: number;
+  private_count: number;
+}
+
+export interface Place {
+  name: string;
+  kind: string;
+  /** „fel · cartier” sau „fel · adresă”, gata de afișat. */
+  sub?: string;
+  type?: 'place' | 'street' | 'address';
+  lat: number;
+  lon: number;
+  dist_m?: number;
+}
+
+export interface MarketPin {
+  id: number;
+  lat: number;
+  lon: number;
+  price: number;
+  kind: string;
+  until_ts: number;
+  covered: boolean;
+  ev: boolean;
+}
+
+export interface SpotInput {
+  title: string;
+  address: string;
+  lat: number;
+  lon: number;
+  kind: string;
+  price: number;
+  windows: Window[];
+  covered: boolean;
+  ev: boolean;
+  min_trust: number;
+  access_notes: string;
+}
+
+// ---------------------------------------------------------------- transport
+export class ApiError extends Error {
+  constructor(message: string, public status: number) {
+    super(message);
+  }
+}
+
 /**
- * Adresa implicită a backend-ului. În Expo Go, `hostUri` e IP-ul laptopului care rulează serverul Expo
- * (ex. "192.168.1.23:8081"), iar backend-ul ParkSync rulează pe același laptop pe portul 8080.
- * Pe emulatorul Android, laptopul e 10.0.2.2.
+ * Adresa implicită a backend-ului. În Expo Go, `hostUri` e IP-ul laptopului care rulează serverul Expo,
+ * iar backend-ul ParkSync rulează pe același laptop, pe portul 8080. Pe emulatorul Android, laptopul e 10.0.2.2.
  */
 export function defaultBaseUrl(): string {
+  if (Platform.OS === 'web' && typeof window !== 'undefined') return `http://${window.location.hostname}:8080`;
   const host = Constants.expoConfig?.hostUri?.split(':')[0];
   return host ? `http://${host}:8080` : 'http://10.0.2.2:8080';
 }
@@ -64,20 +257,77 @@ export function wsUrl(base: string): string {
   return base.replace(/^http/, 'ws').replace(/\/$/, '') + '/ws';
 }
 
-async function getJson<T>(base: string, path: string, timeoutMs = 6000): Promise<T> {
+interface Opts {
+  method?: 'GET' | 'POST' | 'PATCH';
+  body?: unknown;
+  token?: string | null;
+  timeoutMs?: number;
+}
+
+export async function request<T>(base: string, path: string, { method = 'GET', body, token, timeoutMs = 8000 }: Opts = {}): Promise<T> {
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(), timeoutMs);
   try {
-    const res = await fetch(base.replace(/\/$/, '') + path, { signal: ctrl.signal });
-    if (!res.ok) throw new Error(`HTTP ${res.status}`);
-    return (await res.json()) as T;
+    const res = await fetch(base.replace(/\/$/, '') + path, {
+      method,
+      signal: ctrl.signal,
+      headers: { ...(body !== undefined ? { 'Content-Type': 'application/json' } : {}), ...(token ? { Authorization: `Bearer ${token}` } : {}) },
+      body: body !== undefined ? JSON.stringify(body) : undefined,
+    });
+    const data: unknown = await res.json().catch(() => null);
+    if (!res.ok) {
+      const d = data as { error?: string; detail?: unknown } | null;
+      const msg = d?.error ?? (typeof d?.detail === 'string' ? d.detail : null) ?? `Serverul a răspuns cu ${res.status}.`;
+      throw new ApiError(msg, res.status);
+    }
+    return data as T;
+  } catch (e) {
+    if (e instanceof ApiError) throw e;
+    throw new ApiError('Nu am putut contacta serverul ParkSync. Verifică conexiunea.', 0);
   } finally {
     clearTimeout(timer);
   }
 }
 
+const qs = (o: Record<string, string | number | undefined>) =>
+  Object.entries(o).filter(([, v]) => v !== undefined).map(([k, v]) => `${k}=${encodeURIComponent(String(v))}`).join('&');
+
 export const api = {
-  summary: (base: string) => getJson<Summary>(base, '/api/summary'),
-  lots: (base: string) => getJson<Lot[]>(base, '/api/lots'),
-  lot: (base: string, id: string) => getJson<LotDetail>(base, `/api/lots/${encodeURIComponent(id)}`),
+  // public
+  summary: (b: string) => request<Summary>(b, '/api/summary'),
+  lots: (b: string) => request<Lot[]>(b, '/api/lots'),
+  lot: (b: string, id: string) => request<LotDetail>(b, `/api/lots/${encodeURIComponent(id)}`),
+  marketPins: (b: string) => request<MarketPin[]>(b, '/api/market/spots'),
+  places: (b: string, q: string, lat?: number, lon?: number) => request<Place[]>(b, `/api/places?${qs({ q, lat, lon })}`),
+  // cont
+  register: (b: string, body: { name: string; email: string; password: string; plate: string }) =>
+    request<{ token: string; user: User }>(b, '/api/auth/register', { method: 'POST', body }),
+  login: (b: string, body: { email: string; password: string }) =>
+    request<{ token: string; user: User }>(b, '/api/auth/login', { method: 'POST', body }),
+  demo: (b: string) => request<{ token: string; user: User }>(b, '/api/auth/demo', { method: 'POST' }),
+  logout: (b: string, token: string) => request<{ ok: boolean }>(b, '/api/auth/logout', { method: 'POST', token }),
+  me: (b: string, token: string) => request<User>(b, '/api/me', { token }),
+  updateMe: (b: string, token: string, body: { name?: string; plate?: string; phone?: string; verify?: string[] }) =>
+    request<User>(b, '/api/me', { method: 'PATCH', token, body }),
+  wallet: (b: string, token: string) =>
+    request<{ balance: number; history: { amount: number; reason: string; ts: number }[] }>(b, '/api/me/wallet', { token }),
+  // potrivire și rezervări
+  match: (b: string, token: string | null, body: { lat: number; lon: number; start_ts?: number; duration_min: number; priority: number; max_walk_min: number; covered: boolean; ev: boolean }) =>
+    request<MatchResult>(b, '/api/match', { method: 'POST', token, body }),
+  spot: (b: string, token: string | null, id: number, start_ts?: number, duration_min?: number) =>
+    request<Spot>(b, `/api/spots/${id}?${qs({ start_ts, duration_min })}`, { token }),
+  book: (b: string, token: string, body: { spot_id: number; start_ts: number; duration_min: number }) =>
+    request<Booking>(b, '/api/bookings', { method: 'POST', token, body }),
+  bookings: (b: string, token: string) => request<{ as_driver: Booking[]; as_host: Booking[] }>(b, '/api/bookings', { token }),
+  bookingAction: (b: string, token: string, id: number, action: 'checkin' | 'checkout' | 'cancel') =>
+    request<Booking>(b, `/api/bookings/${id}/${action}`, { method: 'POST', token }),
+  extend: (b: string, token: string, id: number, minutes: number) =>
+    request<Booking>(b, `/api/bookings/${id}/extend`, { method: 'POST', token, body: { minutes } }),
+  review: (b: string, token: string, id: number, stars: number, comment: string) =>
+    request<Booking>(b, `/api/bookings/${id}/review`, { method: 'POST', token, body: { stars, comment } }),
+  // gazdă
+  mySpots: (b: string, token: string) => request<MySpot[]>(b, '/api/spots/mine', { token }),
+  createSpot: (b: string, token: string, body: SpotInput) => request<Spot>(b, '/api/spots', { method: 'POST', token, body }),
+  updateSpot: (b: string, token: string, id: number, body: Partial<SpotInput> & { active?: boolean }) =>
+    request<Spot>(b, `/api/spots/${id}`, { method: 'PATCH', token, body }),
 };

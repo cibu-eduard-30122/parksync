@@ -93,7 +93,7 @@ def accuracy(api):
         if time.time() - truth["real_t"] < 0.25:
             break
         time.sleep(0.05)
-    spots = get(api + "/api/spots")
+    spots = get(api + "/api/sensors/state")
     st = truth["state"]
     valid = {sid: s for sid, s in st.items() if s is not None}      # senzorii obturați nu au „adevăr” măsurabil
     match = sum(1 for sid, s in valid.items() if spots.get(sid) == s)

@@ -52,10 +52,12 @@ class Node:
         return fr.NO_ECHO if p["free_cm"] is None else self.rng.randint(*p["free_cm"])
 
     def next_change(self, after):
-        """Următoarea schimbare detectată după momentul simulat 'after' (ziua se repetă)."""
+        """Următoarea schimbare detectată strict după momentul simulat 'after' (ziua se repetă).
+        Toleranța de 1 ms contează: după prima zi, (base + t) - base nu mai e exact t în virgulă mobilă,
+        iar fără ea funcția întorcea la nesfârșit același moment (buclă de trimitere la ~700 msg/s)."""
         while True:
             base = self.day * DAY
-            j = bisect.bisect_right(self.det_t, after - base)
+            j = bisect.bisect_right(self.det_t, after - base + 1e-3)
             if j < len(self.det_t):
                 return base + self.det_t[j]
             self.day += 1

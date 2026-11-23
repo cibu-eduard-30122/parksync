@@ -1,115 +1,118 @@
-// Detaliul unei parcări: locuri libere live, fiecare loc (pentru parcările cu senzori), istoric, navigare.
-import { Ionicons } from '@expo/vector-icons';
+// O parcare publică: locuri libere în timp real, fiecare loc cu senzorul lui și evoluția din ziua curentă.
 import { Stack, useLocalSearchParams } from 'expo-router';
-import { useEffect, useState } from 'react';
-import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { useState } from 'react';
+import { Linking, Platform, ScrollView, StyleSheet, View } from 'react-native';
 
-import { FreeBadge, HistoryBars, SpotGrid, openNavigation } from '@/components/ui';
-import { api, type LotDetail } from '@/lib/api';
-import { ago, colors, formatDistance, lotTitle, sourceLabel } from '@/lib/format';
+import { Button, Card, FadeIn, Loading, Notice, Row, T, Tag, useLoad, useNow } from '@/components/ui';
+import { api, type LotDetail, type SpotState } from '@/lib/api';
+import { ago, distance, KIND_LABEL, simClock, sourceLabel } from '@/lib/format';
 import { useParkSync } from '@/lib/store';
+import { availabilityColor, c, sp } from '@/lib/theme';
+
+const SPOT_COLOR: Record<SpotState, string> = { liber: c.ok, ocupat: c.bad, defect: c.text, necunoscut: c.line };
+
+function navigate(lat: number, lon: number) {
+  const web = `https://www.google.com/maps/dir/?api=1&destination=${lat},${lon}&travelmode=driving`;
+  if (Platform.OS === 'android') Linking.openURL(`google.navigation:q=${lat},${lon}`).catch(() => Linking.openURL(web));
+  else Linking.openURL(web);
+}
 
 export default function LotScreen() {
   const { id } = useLocalSearchParams<{ id: string }>();
-  const { baseUrl, lots, favorites, toggleFavorite } = useParkSync();
-  const [detail, setDetail] = useState<LotDetail | null>(null);
-  const [err, setErr] = useState<string | null>(null);
-  const live = lots.find((l) => l.id === id);           // valorile live vin prin WebSocket
+  const { baseUrl, lots } = useParkSync();
+  const now = useNow(5000);
+  const [first] = useState(() => Date.now());
+  const detail = useLoad<LotDetail>(() => api.lot(baseUrl, id), [baseUrl, id, Math.floor((now * 1000 - first) / 5000)]);
+  const live = lots.find((l) => l.id === id);
+  const lot = live ?? detail.data;
+  if (!lot) return <View style={s.screen}>{detail.error ? <View style={{ padding: sp(5) }}><Notice text={detail.error} /></View> : <Loading />}</View>;
 
-  useEffect(() => {
-    let alive = true;
-    const load = () =>
-      api.lot(baseUrl, id).then(
-        (d) => alive && (setDetail(d), setErr(null)),
-        (e) => alive && setErr(e instanceof Error ? e.message : String(e)),
-      );
-    load();
-    const t = setInterval(load, 5000);                  // locurile individuale și istoricul: la 5 s
-    return () => {
-      alive = false;
-      clearInterval(t);
-    };
-  }, [baseUrl, id]);
-
-  const lot = live ?? detail;
-  if (!lot) {
-    return (
-      <View style={s.center}>
-        {err ? <Text style={s.muted}>Nu pot încărca parcarea: {err}</Text> : <ActivityIndicator color={colors.accent} />}
-      </View>
-    );
-  }
-  const fav = favorites.includes(lot.id);
+  const col = availabilityColor(lot.free, lot.cap, lot.live);
   const pct = lot.cap ? Math.round((100 * (lot.cap - lot.free)) / lot.cap) : 0;
+  const spots = detail.data?.spots ?? [];
+  const history = detail.data?.history ?? [];
+  const count = (st: SpotState) => spots.filter((x) => x.state === st).length;
 
   return (
-    <ScrollView contentContainerStyle={{ padding: 16, gap: 14 }}>
-      <Stack.Screen
-        options={{
-          title: lotTitle(lot),
-          headerRight: () => (
-            <Pressable onPress={() => toggleFavorite(lot.id)} hitSlop={12} accessibilityLabel={fav ? 'Scoate din favorite' : 'Adaugă la favorite'}>
-              <Ionicons name={fav ? 'star' : 'star-outline'} size={22} color={fav ? colors.mid : colors.ink} />
-            </Pressable>
-          ),
-        }}
-      />
-      <View style={[s.card, { flexDirection: 'row', gap: 16, alignItems: 'center' }]}>
-        <FreeBadge lot={lot} size="lg" />
-        <View style={{ flex: 1, gap: 4 }}>
-          <Text style={s.big}>{lot.live ? `${lot.free} locuri libere` : 'Fără date live'}</Text>
-          <Text style={s.muted}>{lot.live ? `${pct}% ocupat · capacitate ${lot.cap}` : `capacitate ${lot.cap}`}</Text>
-          <Text style={s.muted}>{formatDistance(live?.dist_m)}{live?.dist_m !== undefined ? ' · ' : ''}actualizat {ago(lot.age_s)}</Text>
-          {lot.defect ? <Text style={[s.muted, { color: colors.full }]}>{lot.defect} senzor(i) acoperiți: locurile lor nu sunt numărate</Text> : null}
+    <ScrollView style={s.screen} contentContainerStyle={s.wrap}>
+      <Stack.Screen options={{ title: 'Parcare publică' }} />
+      <FadeIn style={{ gap: sp(2) }}>
+        <T v="title">{lot.name}</T>
+        <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
+          <Tag label={KIND_LABEL[lot.kind] ?? lot.kind} />
+          <Tag label={lot.fee === 'yes' ? 'Cu plată' : lot.fee === 'no' ? 'Gratuit' : 'Tarif necunoscut'} />
+          {live?.dist_m !== undefined ? <Tag label={distance(live.dist_m)} icon="walk" /> : null}
         </View>
-      </View>
+      </FadeIn>
 
-      <Pressable style={({ pressed }) => [s.nav, pressed && { opacity: 0.85 }]} onPress={() => openNavigation(lot.lat, lot.lon)}>
-        <Ionicons name="navigate" size={20} color="#fff" />
-        <Text style={s.navText}>Navighează aici</Text>
-      </Pressable>
+      <FadeIn delay={60}>
+        <Card pad={5} style={{ flexDirection: 'row', alignItems: 'center', gap: sp(5) }}>
+          <View>
+            <T v="display" color={col} style={{ fontSize: 56, lineHeight: 60 }}>{lot.live ? lot.free : '–'}</T>
+            <T v="label">locuri libere</T>
+          </View>
+          <View style={{ flex: 1, gap: 6 }}>
+            <View style={s.track}><View style={[s.fill, { width: `${pct}%`, backgroundColor: col }]} /></View>
+            <T v="sub">{lot.live ? `${pct}% ocupat din ${lot.cap} de locuri` : 'Fără date live'}</T>
+            <T v="sub">Actualizat {ago(lot.age_s)}</T>
+            {lot.defect ? <T v="sub" color={c.warn}>{lot.defect} senzor(i) acoperiți, excluși din numărătoare</T> : null}
+          </View>
+        </Card>
+      </FadeIn>
 
-      <View style={s.card}>
-        <Text style={s.h}>Despre parcare</Text>
-        <Row k="Sursa datelor" v={sourceLabel(lot.src, lot.mount)} />
-        <Row k="Tarif" v={lot.fee === 'yes' ? 'cu plată' : lot.fee === 'no' ? 'gratuit' : 'necunoscut'} />
-        <Row k="Tip" v={{ surface: 'la sol', street_side: 'pe marginea străzii', lane: 'pe bandă', 'multi-storey': 'supraetajat', underground: 'subteran' }[lot.kind] ?? lot.kind} />
-        {lot.src === 'satelit' ? <Text style={s.muted}>Datele vin din imagini satelitare, deci pot fi vechi de până la ~95 de minute simulate.</Text> : null}
-      </View>
+      <Button icon="navigate" label="Navighează aici" onPress={() => navigate(lot.lat, lot.lon)} />
 
-      {detail && detail.spots.length ? (
-        <View style={s.card}>
-          <Text style={s.h}>Fiecare loc ({detail.spots.length} senzori)</Text>
-          <SpotGrid spots={detail.spots} />
-        </View>
+      {spots.length ? (
+        <FadeIn delay={120}>
+          <Card style={{ gap: sp(3) }}>
+            <T v="h">Fiecare loc</T>
+            <View style={s.grid}>{spots.map((x) => <View key={x.sid} style={[s.cell, { backgroundColor: SPOT_COLOR[x.state] }]} />)}</View>
+            <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: sp(3) }}>
+              {(['liber', 'ocupat', 'defect', 'necunoscut'] as const).filter((k) => count(k) || k === 'liber').map((k) => (
+                <View key={k} style={{ flexDirection: 'row', alignItems: 'center', gap: 5 }}>
+                  <View style={[s.legend, { backgroundColor: SPOT_COLOR[k] }]} />
+                  <T v="sub">{k} {count(k)}</T>
+                </View>
+              ))}
+            </View>
+          </Card>
+        </FadeIn>
       ) : null}
 
-      {detail ? (
-        <View style={s.card}>
-          <Text style={s.h}>Locuri libere azi</Text>
-          <HistoryBars history={detail.history} />
-        </View>
+      {history.length > 1 ? (
+        <FadeIn delay={180}>
+          <Card style={{ gap: sp(3) }}>
+            <T v="h">Locuri libere azi</T>
+            <View style={s.bars}>
+              {history.map((h) => <View key={h.sim_t} style={[s.bar, { height: `${Math.max(4, (100 * h.free) / Math.max(h.cap, 1))}%` }]} />)}
+            </View>
+            <View style={{ flexDirection: 'row', justifyContent: 'space-between' }}>
+              <T v="sub">{simClock(history[0].sim_t)}</T>
+              <T v="sub">{simClock(history[history.length - 1].sim_t)}</T>
+            </View>
+          </Card>
+        </FadeIn>
       ) : null}
+
+      <FadeIn delay={240}>
+        <Card style={{ gap: sp(1) }}>
+          <Row k="Sursa datelor" v={sourceLabel(lot.src, lot.mount)} />
+          <Row k="Zonă" v={lot.zone} />
+          {lot.src === 'satelit' ? <T v="sub">Numărătoarea vine din imagini satelitare, deci poate fi veche de până la ~95 de minute.</T> : null}
+        </Card>
+      </FadeIn>
     </ScrollView>
   );
 }
 
-function Row({ k, v }: { k: string; v: string }) {
-  return (
-    <View style={s.row}>
-      <Text style={s.muted}>{k}</Text>
-      <Text style={{ color: colors.ink, flexShrink: 1, textAlign: 'right' }}>{v}</Text>
-    </View>
-  );
-}
-
 const s = StyleSheet.create({
-  center: { flex: 1, alignItems: 'center', justifyContent: 'center', padding: 24 },
-  card: { backgroundColor: colors.card, borderRadius: 14, padding: 14, gap: 8, borderWidth: StyleSheet.hairlineWidth, borderColor: colors.line },
-  big: { fontSize: 20, fontWeight: '700', color: colors.ink },
-  h: { fontSize: 15, fontWeight: '700', color: colors.ink },
-  muted: { color: colors.muted, fontSize: 13 },
-  row: { flexDirection: 'row', justifyContent: 'space-between', gap: 12 },
-  nav: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 8, backgroundColor: colors.accent, borderRadius: 14, paddingVertical: 14 },
-  navText: { color: '#fff', fontWeight: '700', fontSize: 16 },
+  screen: { flex: 1, backgroundColor: c.bg },
+  wrap: { padding: sp(4), gap: sp(4), paddingBottom: sp(12), maxWidth: 640, width: '100%', alignSelf: 'center' },
+  track: { height: 8, borderRadius: 4, backgroundColor: c.sunken, overflow: 'hidden' },
+  fill: { height: 8, borderRadius: 4 },
+  grid: { flexDirection: 'row', flexWrap: 'wrap', gap: 4 },
+  cell: { width: 15, height: 15, borderRadius: 4 },
+  legend: { width: 10, height: 10, borderRadius: 3 },
+  bars: { flexDirection: 'row', alignItems: 'flex-end', gap: 2, height: 72 },
+  bar: { flex: 1, backgroundColor: c.brand, opacity: 0.75, borderTopLeftRadius: 2, borderTopRightRadius: 2 },
 });
