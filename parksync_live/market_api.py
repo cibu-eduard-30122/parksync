@@ -13,7 +13,7 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
 from . import trust
-from .common import DATA
+from .common import DATA, T_ENROLL, T_SIM_CAR
 from .market import TZ, Market, MarketError, haversine_m
 from .matching import rank
 from .search import PlaceSearch, hood_of  # noqa: F401  (hood_of e folosit și de backend.py)
@@ -95,6 +95,11 @@ class BookIn(BaseModel):
 
 class ExtendIn(BaseModel):
     minutes: int
+
+
+class DemoCarIn(BaseModel):
+    booking_id: int
+    action: str
 
 
 class ReviewIn(BaseModel):
@@ -193,9 +198,16 @@ def build_router(market: Market, state, demo: bool = True) -> APIRouter:
         return market.my_spots(auth(authorization))
 
     @r.post("/spots")
-    async def spot_create(body: SpotIn, authorization: str | None = Header(None)):
+    async def spot_create(body: SpotIn, request: Request, authorization: str | None = Header(None)):
         d = body.model_dump()
-        return market.create_spot(auth(authorization), **d)
+        spot = market.create_spot(auth(authorization), **d)
+        mq = getattr(request.app.state, "mqtt", None)
+        sid = market._spot(spot["id"])["sensor_id"]
+        if mq is not None and sid is not None:
+            # înrolare: de acum gateway-ul acceptă cadrele senzorului acestui loc
+            await mq.publish(T_ENROLL.format(sid=sid), json.dumps({"sid": sid, "lot": f"S{spot['id']}", "n": 1, "mount": "sol"}),
+                             qos=1, retain=True)
+        return spot
 
     @r.patch("/spots/{spot_id}")
     async def spot_patch(spot_id: int, body: SpotPatch, authorization: str | None = Header(None)):
@@ -251,6 +263,24 @@ def build_router(market: Market, state, demo: bool = True) -> APIRouter:
     @r.post("/bookings/{bid}/extend")
     async def extend(bid: int, body: ExtendIn, authorization: str | None = Header(None)):
         return market.extend(auth(authorization), bid, body.minutes)
+
+    @r.post("/demo/car")
+    async def demo_car(body: DemoCarIn, request: Request, authorization: str | None = Header(None)):
+        """DOAR DEMO: mută mașina simulată pe sau de pe locul unei rezervări. Comanda trece prin aceeași rețea ca un
+        senzor real: backend -> MQTT -> nodul senzorului -> radio (UDP) -> gateway -> MQTT -> backend -> piață."""
+        if not demo:
+            raise MarketError("Simularea e dezactivată pe acest server.", 403)
+        uid = auth(authorization)
+        b = market._booking(body.booking_id)
+        if b["driver_id"] != uid:
+            raise MarketError("Nu e rezervarea ta.", 403)
+        if b["status"] not in ("confirmed", "active") or body.action not in ("arrive", "leave"):
+            raise MarketError("Comanda nu se potrivește cu starea rezervării.", 409)
+        sid = market._spot(b["spot_id"])["sensor_id"]
+        mq = getattr(request.app.state, "mqtt", None)
+        if mq is None or not await mq.publish(T_SIM_CAR.format(sid=sid), body.action, qos=1):
+            raise MarketError("Brokerul MQTT nu răspunde; senzorul nu poate primi comanda.", 503)
+        return {"ok": True, "sensor": f"PS-{sid}"}
 
     @r.post("/bookings/{bid}/review")
     async def review(bid: int, body: ReviewIn, authorization: str | None = Header(None)):

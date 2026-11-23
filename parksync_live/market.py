@@ -12,6 +12,9 @@ Reguli:
   - neprezentare (fără check-in în 30 min): gazda primește tot, șoferul pierde din scor
   - întârziere la plecare: taxă dublă pe minutele depășite + efect asupra scorului și a marjei viitoare
   - adresa exactă și instrucțiunile de acces se văd doar după rezervare
+  - fiecare loc are un senzor ultrasonic propriu: sosirea și plecarea se detectează automat (vezi sensor_event),
+    deci întârzierea se măsoară de senzor, nu se declară de șofer. Butoanele din aplicație rămân doar ca rezervă
+    pentru când senzorul nu răspunde.
 """
 from __future__ import annotations
 import hashlib, hmac, math, re, secrets, sqlite3, time
@@ -33,6 +36,8 @@ SESSION_DAYS = 30
 EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]{2,}$")
 SPOT_KINDS = ("curte", "garaj", "bloc", "subteran", "firma")
 ACTIVE = ("confirmed", "active")
+PRIVATE_SENSOR_BASE = 900_001      # ID-urile senzorilor locurilor private (cei publici sunt sub 900 000)
+SENSOR_STALE_S = 180               # un senzor privat trimite heartbeat la 60 s; după 3 minute fără mesaj e „tăcut”
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS users (
@@ -47,7 +52,7 @@ CREATE TABLE IF NOT EXISTS spots (
   id INTEGER PRIMARY KEY, owner_id INTEGER NOT NULL, title TEXT NOT NULL, address TEXT NOT NULL,
   lat REAL NOT NULL, lon REAL NOT NULL, kind TEXT NOT NULL, covered INTEGER DEFAULT 0, ev INTEGER DEFAULT 0,
   price_c INTEGER NOT NULL, min_trust INTEGER DEFAULT 0, access_notes TEXT DEFAULT '', active INTEGER DEFAULT 1,
-  created REAL NOT NULL);
+  created REAL NOT NULL, sensor_id INTEGER);
 CREATE INDEX IF NOT EXISTS spots_geo ON spots(lat, lon);
 CREATE TABLE IF NOT EXISTS windows (spot_id INTEGER NOT NULL, weekday INTEGER NOT NULL, start_min INTEGER NOT NULL,
   end_min INTEGER NOT NULL);
@@ -56,7 +61,7 @@ CREATE TABLE IF NOT EXISTS bookings (
   id INTEGER PRIMARY KEY, spot_id INTEGER NOT NULL, driver_id INTEGER NOT NULL, host_id INTEGER NOT NULL,
   start_ts REAL NOT NULL, end_ts REAL NOT NULL, window_end_ts REAL NOT NULL, buffer_min INTEGER NOT NULL,
   status TEXT NOT NULL, price_c INTEGER NOT NULL, late_fee_c INTEGER DEFAULT 0, late_min REAL DEFAULT 0,
-  checkin_ts REAL, checkout_ts REAL, created REAL NOT NULL);
+  checkin_ts REAL, checkout_ts REAL, created REAL NOT NULL, checkin_src TEXT, checkout_src TEXT);
 CREATE INDEX IF NOT EXISTS bookings_spot ON bookings(spot_id, start_ts);
 CREATE INDEX IF NOT EXISTS bookings_driver ON bookings(driver_id, start_ts);
 CREATE TABLE IF NOT EXISTS reviews (booking_id INTEGER NOT NULL, from_id INTEGER NOT NULL, to_id INTEGER NOT NULL,
@@ -64,6 +69,11 @@ CREATE TABLE IF NOT EXISTS reviews (booking_id INTEGER NOT NULL, from_id INTEGER
   PRIMARY KEY (booking_id, from_id));
 CREATE TABLE IF NOT EXISTS ledger (id INTEGER PRIMARY KEY, user_id INTEGER NOT NULL, amount_c INTEGER NOT NULL,
   reason TEXT NOT NULL, booking_id INTEGER, ts REAL NOT NULL);
+CREATE TABLE IF NOT EXISTS sensor_state (sensor_id INTEGER PRIMARY KEY, spot_id INTEGER NOT NULL, occupied INTEGER NOT NULL,
+  obstructed INTEGER NOT NULL DEFAULT 0, last_ts REAL NOT NULL, last_change_ts REAL NOT NULL);
+CREATE TABLE IF NOT EXISTS spot_events (id INTEGER PRIMARY KEY, spot_id INTEGER NOT NULL, booking_id INTEGER, kind TEXT NOT NULL,
+  ts REAL NOT NULL, text TEXT NOT NULL);
+CREATE INDEX IF NOT EXISTS spot_events_spot ON spot_events(spot_id, ts);
 """
 
 
@@ -99,7 +109,23 @@ class Market:
         self.db = sqlite3.connect(str(db_path), check_same_thread=False)
         self.db.row_factory = sqlite3.Row
         self.db.executescript(SCHEMA)
+        self._migrate()
         self._fails: dict[str, list[float]] = {}
+
+    def _migrate(self):
+        """Baze de date create înainte de senzorii locurilor private: adaugă coloanele și dă fiecărui loc un senzor."""
+        for table, col, typ in (("spots", "sensor_id", "INTEGER"), ("bookings", "checkin_src", "TEXT"),
+                                ("bookings", "checkout_src", "TEXT")):
+            if col not in {r[1] for r in self.db.execute(f"PRAGMA table_info({table})")}:
+                self.db.execute(f"ALTER TABLE {table} ADD COLUMN {col} {typ}")
+        self.db.execute("CREATE UNIQUE INDEX IF NOT EXISTS spots_sensor ON spots(sensor_id)")
+        for r in self.db.execute("SELECT id FROM spots WHERE sensor_id IS NULL ORDER BY id").fetchall():
+            self.db.execute("UPDATE spots SET sensor_id=? WHERE id=?", (self._next_sensor_id(), r["id"]))
+        self.db.commit()
+
+    def _next_sensor_id(self) -> int:
+        top = self.db.execute("SELECT MAX(sensor_id) FROM spots").fetchone()[0]
+        return max(PRIVATE_SENSOR_BASE, (top or 0) + 1)
 
     # ------------------------------------------------------------------ conturi
     def register(self, name: str, email: str, password: str | None, plate: str = "", now: float | None = None) -> dict:
@@ -227,11 +253,12 @@ class Market:
         now = now or time.time()
         self._validate_spot(title, address, lat, lon, kind, price, min_trust)
         rows = self._parse_windows(windows)
+        # Fiecare loc primește un senzor. În producție, gazda ar scana codul de pe dispozitiv; în prototip îl alocăm noi.
         cur = self.db.execute(
-            "INSERT INTO spots (owner_id,title,address,lat,lon,kind,covered,ev,price_c,min_trust,access_notes,created) "
-            "VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+            "INSERT INTO spots (owner_id,title,address,lat,lon,kind,covered,ev,price_c,min_trust,access_notes,created,sensor_id) "
+            "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
             (owner_id, title.strip(), address.strip(), lat, lon, kind, int(covered), int(ev), round(price * 100),
-             int(min_trust), access_notes.strip(), now))
+             int(min_trust), access_notes.strip(), now, self._next_sensor_id()))
         self.db.executemany("INSERT INTO windows VALUES (?,?,?,?)", [(cur.lastrowid, *r) for r in rows])
         self.db.commit()
         return self.spot_view(cur.lastrowid, viewer=owner_id)
@@ -347,7 +374,8 @@ class Market:
                 "WHERE spot_id=? AND status IN ('confirmed','active') AND end_ts>? ORDER BY start_ts LIMIT 1",
                 (r["id"], now - 3600)).fetchone()
             v |= {"completed": st["n"], "earned": st["c"] / 100,
-                  "next_booking": self.booking_view(nxt["id"], owner_id, now) if nxt else None}
+                  "next_booking": self.booking_view(nxt["id"], owner_id, now) if nxt else None,
+                  "sensor": self.sensor_health(r["id"], now), "events": self.spot_events(r["id"], 4)}
             out.append(v)
         return out
 
@@ -471,9 +499,12 @@ class Market:
             raise MarketError(f"Poți ajunge cu cel mult {CHECKIN_EARLY_MIN} minute mai devreme.")
         if now > b["end_ts"]:
             raise MarketError("Intervalul rezervat s-a încheiat.", 409)
-        self.db.execute("UPDATE bookings SET status='active', checkin_ts=? WHERE id=?", (now, bid))
+        self._activate(b, now, "manual")
         self.db.commit()
         return self.booking_view(bid, driver_id, now)
+
+    def _activate(self, b, ts: float, src: str):
+        self.db.execute("UPDATE bookings SET status='active', checkin_ts=?, checkin_src=? WHERE id=?", (ts, src, b["id"]))
 
     def checkout(self, driver_id: int, bid: int, now: float | None = None) -> dict:
         now = now or time.time()
@@ -482,17 +513,22 @@ class Market:
             raise MarketError("Nu e rezervarea ta.", 403)
         if b["status"] != "active":
             raise MarketError("Nu ești parcat pe această rezervare.", 409)
-        self._complete(b, now)
+        health = self.sensor_health(b["spot_id"], now)
+        if health and health["healthy"] and health["occupied"]:
+            # senzorul e sursa de adevăr: nu poți „pleca” din aplicație cât mașina e încă pe loc
+            raise MarketError("Senzorul locului încă vede o mașină. Rezervarea se încheie singură când pleci; "
+                              "dacă tocmai ai plecat, mai așteaptă câteva secunde.", 409)
+        self._complete(b, now, "manual")
         self.db.commit()
         return self.booking_view(bid, driver_id, now)
 
-    def _complete(self, b, now: float):
+    def _complete(self, b, now: float, src: str = "manual"):
         late_min = max(0.0, (now - b["end_ts"]) / 60)
         is_late = late_min > trust.GRACE_MIN
         spot = self._spot(b["spot_id"])
         fee_c = round(spot["price_c"] * LATE_FEE_FACTOR * late_min / 60) if is_late else 0
-        self.db.execute("UPDATE bookings SET status='completed', checkout_ts=?, late_min=?, late_fee_c=? WHERE id=?",
-                        (now, late_min if is_late else 0, fee_c, b["id"]))
+        self.db.execute("UPDATE bookings SET status='completed', checkout_ts=?, checkout_src=?, late_min=?, late_fee_c=? WHERE id=?",
+                        (now, src, late_min if is_late else 0, fee_c, b["id"]))
         self._move(b["host_id"], b["price_c"], "loc împrumutat", b["id"], now)
         if fee_c:
             self._move(b["driver_id"], -fee_c, f"întârziere {late_min:.0f} min", b["id"], now)
@@ -579,6 +615,8 @@ class Market:
                "host_returns_ts": b["window_end_ts"], "buffer_min": b["buffer_min"],
                "price": b["price_c"] / 100, "late_fee": b["late_fee_c"] / 100, "late_min": round(b["late_min"]),
                "checkin_ts": b["checkin_ts"], "checkout_ts": b["checkout_ts"],
+               "checkin_src": b["checkin_src"], "checkout_src": b["checkout_src"],
+               "sensor": self.sensor_health(s["id"], now) if (b["status"] in ACTIVE or role == "host") else None,
                "can_review": b["status"] == "completed" and not reviewed,
                "can_cancel": b["status"] == "confirmed",
                "free_cancel": b["status"] == "confirmed" and b["start_ts"] - now >= FREE_CANCEL_MIN * 60,
@@ -601,6 +639,79 @@ class Market:
         h = [self.booking_view(r["id"], uid, now) for r in self.db.execute(
             "SELECT id FROM bookings WHERE host_id=? ORDER BY start_ts DESC LIMIT 60", (uid,))]
         return {"as_driver": d, "as_host": h}
+
+    # ------------------------------------------------------------------ senzorii locurilor private
+    def enrollments(self) -> list[tuple[int, int]]:
+        """(senzor, loc) pentru toate locurile: gateway-ul acceptă doar senzori înrolați."""
+        return [(r["sensor_id"], r["id"]) for r in self.db.execute("SELECT id, sensor_id FROM spots WHERE sensor_id IS NOT NULL")]
+
+    def sensor_health(self, spot_id: int, now: float | None = None) -> dict | None:
+        now = now or time.time()
+        s = self._spot(spot_id)
+        if s["sensor_id"] is None:
+            return None
+        st = self.db.execute("SELECT * FROM sensor_state WHERE sensor_id=?", (s["sensor_id"],)).fetchone()
+        base = {"id": s["sensor_id"], "label": f"PS-{s['sensor_id']}"}
+        if not st:
+            return base | {"occupied": None, "obstructed": False, "age_s": None, "healthy": False, "since_ts": None}
+        age = now - st["last_ts"]
+        return base | {"occupied": bool(st["occupied"]), "obstructed": bool(st["obstructed"]), "age_s": round(max(0.0, age)),
+                       "healthy": age <= SENSOR_STALE_S and not st["obstructed"], "since_ts": st["last_change_ts"]}
+
+    def spot_events(self, spot_id: int, limit: int = 5) -> list[dict]:
+        return [{"kind": r["kind"], "ts": r["ts"], "text": r["text"], "booking_id": r["booking_id"]}
+                for r in self.db.execute("SELECT * FROM spot_events WHERE spot_id=? ORDER BY ts DESC, id DESC LIMIT ?", (spot_id, limit))]
+
+    def _event(self, spot_id: int, kind: str, ts: float, text: str, booking_id: int | None = None):
+        self.db.execute("INSERT INTO spot_events (spot_id,booking_id,kind,ts,text) VALUES (?,?,?,?,?)", (spot_id, booking_id, kind, ts, text))
+
+    def sensor_event(self, sensor_id: int, occupied: bool, ts: float, obstructed: bool = False) -> str | None:
+        """O citire a senzorului unui loc privat (deja autentificată de gateway). Întoarce ce s-a întâmplat:
+        'checkin', 'checkout', 'intrusion', 'obstructed' sau None (heartbeat, fără schimbare).
+
+        - mașină apărută în timpul unei rezervări confirmate (de la 10 min înainte până la sfârșit) -> sosire
+        - loc eliberat în timpul unei rezervări active -> plecare, cu întârzierea măsurată de senzor
+        - mașină apărută cât gazda e plecată și nu există rezervare -> alertă pentru gazdă
+        """
+        spot = self.db.execute("SELECT * FROM spots WHERE sensor_id=?", (sensor_id,)).fetchone()
+        if not spot:
+            return None
+        prev = self.db.execute("SELECT * FROM sensor_state WHERE sensor_id=?", (sensor_id,)).fetchone()
+        if prev and ts < prev["last_ts"]:
+            return None                                   # mesaj vechi, sosit după unul mai nou
+        changed = prev is None or bool(prev["occupied"]) != bool(occupied)
+        self.db.execute("INSERT OR REPLACE INTO sensor_state VALUES (?,?,?,?,?,?)",
+                        (sensor_id, spot["id"], int(occupied), int(obstructed), ts,
+                         ts if changed or prev is None else prev["last_change_ts"]))
+        result = None
+        if obstructed:
+            if not (prev and prev["obstructed"]):
+                self._event(spot["id"], "senzor_acoperit", ts, "Senzorul pare acoperit (zăpadă sau murdărie). "
+                            "Până se curăță, sosirea și plecarea se confirmă din aplicație.")
+                result = "obstructed"
+        elif changed and occupied:
+            b = self.db.execute("SELECT * FROM bookings WHERE spot_id=? AND status='confirmed' AND start_ts-?<=? AND end_ts>=? "
+                                "ORDER BY start_ts LIMIT 1", (spot["id"], CHECKIN_EARLY_MIN * 60, ts, ts)).fetchone()
+            active = self.db.execute("SELECT 1 FROM bookings WHERE spot_id=? AND status='active'", (spot["id"],)).fetchone()
+            if b:
+                self._activate(b, ts, "senzor")
+                self._event(spot["id"], "sosire", ts, f"{self._user(b['driver_id'])['name']} a parcat (confirmat de senzor).", b["id"])
+                result = "checkin"
+            elif not active and self.window_end(spot["id"], ts, ts + 60) is not None:
+                self._event(spot["id"], "ocupat_fara_rezervare", ts,
+                            "Senzorul vede o mașină pe locul tău, deși nu există nicio rezervare acum.")
+                result = "intrusion"
+        elif changed and not occupied and prev is not None:
+            b = self.db.execute("SELECT * FROM bookings WHERE spot_id=? AND status='active' ORDER BY start_ts LIMIT 1",
+                                (spot["id"],)).fetchone()
+            if b:
+                self._complete(b, ts, "senzor")
+                late = max(0.0, (ts - b["end_ts"]) / 60)
+                self._event(spot["id"], "plecare", ts, f"{self._user(b['driver_id'])['name']} a plecat"
+                            + (f", cu {late:.0f} min întârziere." if late > trust.GRACE_MIN else " la timp."), b["id"])
+                result = "checkout"
+        self.db.commit()
+        return result
 
     # ------------------------------------------------------------------ căutare
     def candidates(self, driver_id: int | None, lat: float, lon: float, radius_m: float, start_ts: float, end_ts: float,

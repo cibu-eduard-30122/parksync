@@ -12,6 +12,8 @@ T_SPOT = "parksync/v1/spot/{lot}/{n}"            # starea unui loc (de la gatewa
 T_LOT_COUNT = "parksync/v1/lot/{lot}/count"      # număr ocupat (barieră / satelit), QoS1, retained
 T_GW_STATUS = "parksync/v1/gateway/{gw}/status"  # online/offline (Last Will), retained
 T_GW_STATS = "parksync/v1/gateway/{gw}/stats"    # metrici periodice
+T_ENROLL = "parksync/v1/enroll/{sid}"            # înrolarea unui senzor de loc privat (backend -> gateway), retained
+T_SIM_CAR = "parksync/v1/sim/car/{sid}"          # DOAR DEMO: comandă pentru mașina simulată de pe un loc privat
 
 
 def udp_loop_factory():

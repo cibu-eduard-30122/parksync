@@ -43,6 +43,26 @@ export interface Summary {
   lots_live: number;
   lots_total: number;
   alerts: number;
+  /** Serverul rulează cu date și comenzi demo (mașina simulată de pe locurile private). */
+  demo?: boolean;
+}
+
+/** Senzorul ultrasonic al unui loc privat. */
+export interface SensorInfo {
+  id: number;
+  label: string;
+  occupied: boolean | null;
+  obstructed: boolean;
+  age_s: number | null;
+  healthy: boolean;
+  since_ts: number | null;
+}
+
+export interface SpotEvent {
+  kind: 'sosire' | 'plecare' | 'ocupat_fara_rezervare' | 'senzor_acoperit';
+  ts: number;
+  text: string;
+  booking_id: number | null;
 }
 
 export interface WsMessage {
@@ -139,6 +159,8 @@ export interface MySpot extends Spot {
   completed: number;
   earned: number;
   next_booking: Booking | null;
+  sensor: SensorInfo | null;
+  events: SpotEvent[];
 }
 
 export type BookingStatus = 'confirmed' | 'active' | 'completed' | 'cancelled' | 'cancelled_host' | 'no_show';
@@ -157,6 +179,9 @@ export interface Booking {
   late_min: number;
   checkin_ts: number | null;
   checkout_ts: number | null;
+  checkin_src: 'senzor' | 'manual' | null;
+  checkout_src: 'senzor' | 'manual' | null;
+  sensor: SensorInfo | null;
   can_review: boolean;
   can_cancel: boolean;
   free_cancel: boolean;
@@ -323,6 +348,8 @@ export const api = {
     request<Booking>(b, `/api/bookings/${id}/${action}`, { method: 'POST', token }),
   extend: (b: string, token: string, id: number, minutes: number) =>
     request<Booking>(b, `/api/bookings/${id}/extend`, { method: 'POST', token, body: { minutes } }),
+  demoCar: (b: string, token: string, bookingId: number, action: 'arrive' | 'leave') =>
+    request<{ ok: boolean; sensor: string }>(b, '/api/demo/car', { method: 'POST', token, body: { booking_id: bookingId, action } }),
   review: (b: string, token: string, id: number, stars: number, comment: string) =>
     request<Booking>(b, `/api/bookings/${id}/review`, { method: 'POST', token, body: { stars, comment } }),
   // gazdă

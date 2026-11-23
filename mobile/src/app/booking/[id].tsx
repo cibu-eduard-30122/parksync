@@ -21,14 +21,15 @@ function navigate(lat: number, lon: number) {
 
 export default function BookingScreen() {
   const { id } = useLocalSearchParams<{ id: string }>();
-  const { baseUrl, token, refreshUser } = useParkSync();
+  const { baseUrl, token, refreshUser, summary } = useParkSync();
   const now = useNow(1000);
   const [busy, setBusy] = useState<string | null>(null);
   const [err, setErr] = useState<string | null>(null);
   const [confirmCancel, setConfirmCancel] = useState(false);
   const [stars, setStars] = useState(0);
 
-  const list = useLoad(() => (token ? api.bookings(baseUrl, token) : Promise.resolve(null)), [baseUrl, token, Math.floor(now / 20)]);
+  // la fiecare 3 s: sosirea și plecarea vin de la senzor, iar ecranul trebuie să le arate imediat
+  const list = useLoad(() => (token ? api.bookings(baseUrl, token) : Promise.resolve(null)), [baseUrl, token, Math.floor(now / 3)]);
   const b = list.data ? [...list.data.as_driver, ...list.data.as_host].find((x) => x.id === Number(id)) : undefined;
 
   const act = async (name: string, fn: () => Promise<Booking>) => {
@@ -58,6 +59,12 @@ export default function BookingScreen() {
   const left = b.end_ts - now;
   const canArrive = now >= b.start_ts - 600;
   const open = b.status === 'confirmed' || live;
+  const sensor = b.sensor;
+  const sensed = Boolean(sensor?.healthy);
+  const demoCar = (action: 'arrive' | 'leave') => act(action, async () => {
+    await api.demoCar(baseUrl, token, b.id, action);
+    return b;
+  });
 
   return (
     <ScrollView style={{ flex: 1, backgroundColor: c.bg }} contentContainerStyle={s.wrap}>
@@ -126,6 +133,8 @@ export default function BookingScreen() {
           </View>
           <View>
             <Row k="Interval" v={`${hhmm(b.start_ts)} – ${hhmm(b.end_ts)} (${duration(total / 60)})`} />
+            {b.checkin_ts ? <Row k="Sosire" v={`${hhmm(b.checkin_ts)}, ${b.checkin_src === 'senzor' ? 'văzută de senzor' : 'confirmată în aplicație'}`} /> : null}
+            {b.checkout_ts ? <Row k="Plecare" v={`${hhmm(b.checkout_ts)}, ${b.checkout_src === 'senzor' ? 'văzută de senzor' : 'confirmată în aplicație'}`} /> : null}
             <Row k={driver ? 'Plătit' : 'Primești'} v={credits(b.price)} />
             {b.late_fee ? <Row k="Taxă de întârziere" v={credits(b.late_fee)} vColor={c.bad} /> : null}
             {b.plate ? <Row k="Mașina" v={b.plate} /> : null}
@@ -146,11 +155,21 @@ export default function BookingScreen() {
 
       {err ? <Notice text={err} /> : null}
 
+      {open && sensor ? <SensorCard sensor={sensor} driver={driver} live={live} /> : null}
+
       {driver && open ? (
         <View style={{ gap: sp(2.5) }}>
           {b.status === 'confirmed' ? (
-            <Button label={canArrive ? 'Am ajuns' : `Poți ajunge de la ${hhmm(b.start_ts - 600)}`} icon="checkmark-circle" disabled={!canArrive}
-              loading={busy === 'in'} onPress={() => act('in', () => api.bookingAction(baseUrl, token, b.id, 'checkin'))} />
+            sensed ? (
+              <Button kind="ghost" label={canArrive ? 'Senzorul nu mă vede: confirm sosirea' : `Poți ajunge de la ${hhmm(b.start_ts - 600)}`}
+                disabled={!canArrive} loading={busy === 'in'} onPress={() => act('in', () => api.bookingAction(baseUrl, token, b.id, 'checkin'))} />
+            ) : (
+              <Button label={canArrive ? 'Am ajuns' : `Poți ajunge de la ${hhmm(b.start_ts - 600)}`} icon="checkmark-circle" disabled={!canArrive}
+                loading={busy === 'in'} onPress={() => act('in', () => api.bookingAction(baseUrl, token, b.id, 'checkin'))} />
+            )
+          ) : sensed ? (
+            <Button kind="ghost" label="Am plecat, dar senzorul n-a observat" loading={busy === 'out'}
+              onPress={() => act('out', () => api.bookingAction(baseUrl, token, b.id, 'checkout'))} />
           ) : (
             <Button label="Am plecat" icon="exit-outline" loading={busy === 'out'} onPress={() => act('out', () => api.bookingAction(baseUrl, token, b.id, 'checkout'))} />
           )}
@@ -160,6 +179,22 @@ export default function BookingScreen() {
               <Button style={{ flex: 1 }} kind="ghost" icon="add" label="30 de minute" loading={busy === 'ext'}
                 onPress={() => act('ext', () => api.extend(baseUrl, token, b.id, 30))} />
             ) : null}
+          </View>
+        </View>
+      ) : null}
+
+      {driver && open && sensor && summary?.demo ? (
+        <View style={s.demo}>
+          <T v="strong">Simulare pentru prezentare</T>
+          <T v="sub">
+            Nu ai o mașină pe acest loc. Mut-o pe cea simulată: senzorul {sensor.label} o detectează și trimite citirea prin gateway și MQTT,
+            exact ca un senzor real.
+          </T>
+          <View style={{ flexDirection: 'row', gap: sp(2.5) }}>
+            <Button small style={{ flex: 1 }} kind="secondary" icon="enter-outline" label="Mașina intră" loading={busy === 'arrive'}
+              disabled={sensor.occupied === true || !canArrive} onPress={() => demoCar('arrive')} />
+            <Button small style={{ flex: 1 }} kind="secondary" icon="exit-outline" label="Mașina pleacă" loading={busy === 'leave'}
+              disabled={sensor.occupied !== true} onPress={() => demoCar('leave')} />
           </View>
         </View>
       ) : null}
@@ -187,7 +222,33 @@ export default function BookingScreen() {
   );
 }
 
+/** Starea senzorului locului: ce vede acum și ce face cu rezervarea. */
+function SensorCard({ sensor, driver, live }: { sensor: NonNullable<Booking['sensor']>; driver: boolean; live: boolean }) {
+  const state = !sensor.healthy
+    ? sensor.obstructed ? 'pare acoperit' : 'nu răspunde'
+    : sensor.occupied ? 'vede o mașină pe loc' : 'vede locul liber';
+  const tone = !sensor.healthy ? c.warn : sensor.occupied ? c.brand : c.ok;
+  const explain = !sensor.healthy
+    ? 'Până revine, confirmă sosirea și plecarea din aplicație.'
+    : live
+      ? driver ? 'Când pleci, senzorul vede locul liber și rezervarea se încheie singură, cu ora exactă.' : 'Rezervarea se încheie singură când senzorul vede locul liber.'
+      : driver ? 'Când parchezi, senzorul te vede și rezervarea pornește singură.' : 'Rezervarea pornește singură când senzorul vede mașina.';
+  return (
+    <View style={s.sensor}>
+      <View style={[s.sensorDot, { backgroundColor: tone }]} />
+      <View style={{ flex: 1, gap: 2 }}>
+        <T v="strong">Senzorul locului {state}</T>
+        <T v="sub">{explain}</T>
+        <T v="sub" color={c.faint}>{sensor.label}{sensor.age_s !== null ? `, ultima citire acum ${sensor.age_s < 60 ? `${sensor.age_s} s` : `${Math.round(sensor.age_s / 60)} min`}` : ''}</T>
+      </View>
+    </View>
+  );
+}
+
 const s = StyleSheet.create({
+  sensor: { flexDirection: 'row', gap: sp(3), alignItems: 'flex-start', backgroundColor: c.surface, borderRadius: r.l, padding: sp(4) },
+  sensorDot: { width: 10, height: 10, borderRadius: 5, marginTop: 6 },
+  demo: { gap: sp(2), borderWidth: 1, borderStyle: 'dashed', borderColor: c.line, borderRadius: r.l, padding: sp(4) },
   wrap: { padding: sp(4), gap: sp(4), paddingBottom: sp(14), maxWidth: 640, width: '100%', alignSelf: 'center' },
   ticket: { backgroundColor: c.surface, borderRadius: r.l },
   head: { alignItems: 'center', gap: sp(3), paddingTop: sp(5), paddingBottom: sp(4) },

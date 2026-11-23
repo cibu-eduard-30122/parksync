@@ -111,3 +111,17 @@ def test_sensor_schedule_always_advances_across_days():
         seen.append(nt)
         t = nt
     assert seen[0] == 80000.123456789 and seen[1] == 86400.0 and seen[-1] > 3 * 86400
+
+
+def test_private_sensor_is_rejected_until_enrolled_over_mqtt():
+    """Senzorul unui loc privat nu e în registrul local: gateway-ul îl acceptă doar după mesajul de înrolare."""
+    gw, _, _ = make_gw()
+    sid = 900_123
+    key = fr.node_key(fr.DEMO_MASTER_KEY, sid)
+    gw.datagram_received(frame(sid, key, 1), None)
+    assert gw.st["unknown"] == 1 and gw.st["accepted"] == 0 and not gw.tr.sent
+    from parksync_live import mqtt_codec as m
+    gw.on_mqtt(m.Publish(f"parksync/v1/enroll/{sid}", json.dumps({"sid": sid, "lot": "S7", "n": 1}).encode(), 1, True))
+    gw.datagram_received(frame(sid, key, 2), None)
+    assert gw.st["accepted"] == 1 and gw.buffer[sid]["lot"] == "S7" and gw.st["enrolled"] == 1
+    assert fr.decode_ack(gw.tr.sent[-1], lambda s: key) == (sid, 2)

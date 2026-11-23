@@ -29,7 +29,7 @@ from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse
 
-from .common import DATA, ROOT, SimClock, age_ms, load_registry
+from .common import DATA, ROOT, T_ENROLL, SimClock, age_ms, load_registry
 from .frame import seq_newer
 from .market import Market, MarketError
 from .market_api import build_router, hood_of, market_error_handler, seed_demo
@@ -54,6 +54,8 @@ class State:
         self.clock = clock
         reg = load_registry()
         self.reg_lots = reg["lots"]
+        self.private_hook = None      # citirile senzorilor locurilor private merg la piață, nu în statistica publică
+        self.demo = False
         self.sensors = {s["sid"]: s for s in reg["sensors"]}
         self.lot_sensors: dict[str, list[int]] = {}
         for s in reg["sensors"]:
@@ -108,6 +110,10 @@ class State:
             (self.gw_status if parts[-1] == "status" else self.gw_stats)[parts[3]] = msg
 
     def _on_spot(self, msg, retained, now):
+        if str(msg.get("lot", "")).startswith("S"):
+            if self.private_hook:
+                self.private_hook(msg, now)
+            return
         sid = msg["sid"]
         self.st["spot_msgs"] += 1
         if retained:
@@ -196,7 +202,7 @@ class State:
                 live += 1
         return {"sim_t": self.clock.now(), "speed": self.clock.speed, "free": free, "cap": cap, "lots_live": live,
                 "lots_total": len(self.reg_lots), "alerts": len(self.obstructed_since) + self._silent_count()
-                + sum(1 for s in self.gw_status.values() if s != "online")}
+                + sum(1 for s in self.gw_status.values() if s != "online"), "demo": self.demo}
 
     def _silent_count(self):
         now, lim = time.time(), 2.5 * HEARTBEAT_S / self.clock.speed
@@ -249,6 +255,16 @@ def create_app(clock: SimClock, mqtt_addr: str, demo: bool = True, market_db=Non
     market = Market(market_db or DATA / "parksync_market.db")
     if demo and seed_demo(market):
         log.info("piața a fost populată cu date demo (gazde, locuri, istoric)")
+    state.demo = demo
+
+    def on_private(msg, now):
+        """Citirea senzorului unui loc privat, deja verificată de gateway (CRC, MAC, anti-replay)."""
+        ts = now - max(0, age_ms(msg["ts_s"])) / 1000          # momentul măsurătorii, nu al sosirii
+        what = market.sensor_event(int(msg["sid"]), bool(msg["occ"]), ts, bool(msg.get("obstructed")))
+        if what:
+            log.info("senzor privat %s: %s", msg["sid"], what)
+
+    state.private_hook = on_private
     clients: set[WebSocket] = set()
 
     async def pusher():
@@ -274,6 +290,15 @@ def create_app(clock: SimClock, mqtt_addr: str, demo: bool = True, market_db=Non
         host, port = mqtt_addr.split(":")
         mq = MQTTClient("backend", host, int(port), keepalive=10)
         mq.on_message = state.on_message
+
+        async def publish_enrollments():
+            # retained: gateway-ul și nodurile le primesc oricând se conectează; republicate la fiecare reconectare,
+            # pentru că brokerul nu le păstrează după restart
+            for sid, spot_id in market.enrollments():
+                await mq.publish(T_ENROLL.format(sid=sid), json.dumps({"sid": sid, "lot": f"S{spot_id}", "n": 1, "mount": "sol"}),
+                                 qos=1, retain=True)
+
+        mq.on_connect = publish_enrollments
         await mq.subscribe("parksync/v1/#", 1)
         mq.start()
         app.state.mqtt = mq

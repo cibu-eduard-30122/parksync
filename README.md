@@ -29,7 +29,7 @@ Proiect pentru Rețele de Calculatoare / IoT (UTCN), încadrat în tema „CubeS
 | Simulare cu 900 de șoferi și 350 de gazde | `scripts/simulate_market.py` → `results/market_report.md` | gata |
 | Aplicația Android (Expo SDK 58, Expo Router, react-native-maps) | `mobile/` | reproiectată; verificată în browser, netestată pe un telefon |
 | Experiment live cu defecte (atac, pană broker, crash gateway) | `scripts/run_live.py --experiment` → `results/live_report_*.md` | gata |
-| Teste Python (49) | `tests/` | trec |
+| Teste Python (56) | `tests/` | trec |
 
 ## Rulare
 
@@ -77,7 +77,7 @@ Ecrane:
 - **Planifică parcarea:** destinație (căutare locală peste 7.300 de locuri, 1.215 străzi și 22.000 de adrese din OpenStreetMap), ora sosirii, durata și prioritatea (preț mic / echilibrat / aproape).
 - **Potriviri:** opțiunile ordonate după potrivire, fiecare cu motivele ei.
 - **Loc privat:** gazda, orarul, prețul, marja ta și până când poți rămâne; de aici se rezervă.
-- **Rezervare:** numărătoare inversă până la plecare, „Am ajuns” / „Am plecat”, prelungire, nota de la final.
+- **Rezervare:** numărătoare inversă până la plecare, starea senzorului locului (sosirea și plecarea se detectează singure), prelungire, nota de la final.
 - **Locul meu:** locurile pe care le împrumuți, orarul lor, cine vine și cât ai câștigat.
 - **Profil:** scorul de încredere explicat, creditele, verificările contului, adresa serverului.
 
@@ -131,6 +131,29 @@ credite și, opțional, un scor minim cerut șoferilor. Șoferul rezervă un int
 | Anulare târzie | gazda păstrează jumătate |
 | Neprezentare (30 min fără sosire) | gazda primește tot; șoferul pierde din scor |
 | Gazda anulează | restituire completă; scade scorul gazdei |
+
+**Sosirea și plecarea le detectează senzorul locului.** Fiecare loc privat are propriul senzor ultrasonic (`PS-9xxxxx`).
+Când senzorul vede o mașină în intervalul unei rezervări, rezervarea pornește singură; când vede locul liber, se încheie
+singură, iar întârzierea se calculează din ora măsurată de senzor, nu din ce declară șoferul. Asta face scorul de
+încredere greu de păcălit:
+
+| Situație | Ce face sistemul |
+|---|---|
+| Mașina apare cu cel mult 10 min înainte de începutul rezervării | sosire înregistrată („văzută de senzor”) |
+| Locul se eliberează în timpul rezervării | plecare înregistrată, cu întârzierea măsurată |
+| Șoferul apasă „Am plecat”, dar senzorul încă vede mașina | refuzat: rezervarea se încheie când pleacă de fapt |
+| Mașină pe loc cât gazda e plecată, fără rezervare | alertă pentru gazdă („ocupat fără rezervare”) |
+| Senzor acoperit sau tăcut de peste 3 minute | sosirea și plecarea se confirmă din aplicație, ca rezervă |
+
+Drumul unei citiri e același ca la parcările publice: nod senzor → radio (UDP, cadru de 22 B cu HMAC) → gateway → MQTT →
+backend → piață. Senzorii locurilor private nu sunt în registrul gateway-ului: backend-ul îi **înrolează din mers**,
+publicând pe MQTT `parksync/v1/enroll/{sid}` (retained), iar gateway-ul acceptă cadrele unui senzor doar după înrolare.
+Măsurat prin rețeaua reală: sosirea apare în aplicație după ~4 s de la intrarea mașinii (3 citiri de confirmare + rețea).
+
+În demo nu există o mașină reală, așa că ecranul rezervării are o secțiune **„Simulare pentru prezentare”**: butoanele
+„Mașina intră” și „Mașina pleacă” trimit o comandă (`POST /api/demo/car` → MQTT `parksync/v1/sim/car/{sid}`) nodului
+simulat al senzorului, care o raportează apoi prin gateway exact ca un senzor real. Cu un ESP32 + JSN-SR04T montat pe
+un loc, procesul `private_nodes.py` dispare și nimic altceva nu se schimbă. Comanda e dezactivată cu `--no-demo`.
 
 **Credite, nu bani.** Fiecare cont nou primește 30 de credite; restul se câștigă împrumutând propriul loc. Nu există
 plăți reale și nici comision.
@@ -219,7 +242,8 @@ Am definit două profiluri de montaj, cu parametrii aleși de `optimize_ultrason
 | `sensors.py` | câte un nod ultrasonic virtual per loc, cu profilul montajului; pierderi radio injectabile; defecte injectate | UDP, ACK + retransmisie cu backoff exponențial, numere de secvență, jitter anti-sincronizare |
 | `gateway.py` | validează (lungime → CRC → registru → MAC), trimite ACK, deduplică, anti-replay, store-and-forward cu coalescing | integritate, autentificarea nodurilor, idempotență, toleranță la căderea uplink-ului |
 | `feeds.py` | contoare la barieră + numărare din imagini satelitare, livrate doar la trecerea CubeSat-ului (95 min) | ferestre de contact, date întârziate |
-| `backend.py` | stare din MQTT (inclusiv retained după restart), latență per mesaj, senzori tăcuți sau obturați, istoric, SQLite, REST + WebSocket | stație de sol, observabilitate, API pentru clienți |
+| `backend.py` | stare din MQTT (inclusiv retained după restart), latență per mesaj, senzori tăcuți sau obturați, istoric, SQLite, REST + WebSocket; înrolează senzorii locurilor private și le trimite citirile pieței | stație de sol, observabilitate, API pentru clienți, plan de control |
+| `private_nodes.py` | câte un nod ultrasonic, în timp real, pentru fiecare loc privat înrolat; heartbeat la 60 s; în demo, mașina se mută prin comenzi | același protocol radio ca nodurile publice, înrolare dinamică |
 
 **API-ul backend-ului:**
 
@@ -240,6 +264,8 @@ Am definit două profiluri de montaj, cu parametrii aleși de `optimize_ultrason
 | `parksync/v1/lot/{lot}/count` | numărul de mașini | QoS 1, retained | barieră / satelit |
 | `parksync/v1/gateway/{gw}/status` | `online` / `offline` | retained | Last Will al gateway-ului |
 | `parksync/v1/gateway/{gw}/stats` | metrici | QoS 0 | gateway |
+| `parksync/v1/enroll/{sid}` | înrolarea senzorului unui loc privat | QoS 1, retained | backend |
+| `parksync/v1/sim/car/{sid}` | doar demo: mașina simulată intră / pleacă | QoS 1 | backend |
 
 **Cadrul radio v2 (22 B, față de ~150 B ca JSON):**
 
@@ -341,7 +367,9 @@ Releul CubeSat e potrivit pentru agregate (numărul de mașini dintr-o parcare m
 - Brokerul propriu nu are QoS 2, TLS sau persistență pe disc. În producție s-ar folosi Mosquitto cu TLS.
 - Cheia master a senzorilor e una de demo, scrisă în cod. Datele parcărilor publice sunt accesibile fără cont.
 - Piața: verificarea contului (email, telefon, număr de înmatriculare) e simulată, dintr-o apăsare. Sosirea și plecarea
-  se declară din aplicație; legarea lor de senzorul ultrasonic al locului ar fi pasul firesc următor.
+  sunt detectate de senzorul locului, dar senzorii privați sunt simulați, iar în demo mașina se mută din aplicație.
+  Senzorul vede că locul e ocupat, nu și ce mașină e: o mașină străină parcată în intervalul rezervării ar trece drept
+  sosire. Recunoașterea plăcuței de înmatriculare ar închide și această breșă.
 - Piața: comportamentul șoferilor și al gazdelor din simulare e ipotetic. Nu există date reale de utilizare.
 - Juridic: locurile de reședință închiriate de la primărie nu pot fi, de regulă, subînchiriate. Modelul are sens pentru
   locuri aflate în proprietate (curți, garaje, parcări de firmă). Răspunderea pentru daune nu e tratată.

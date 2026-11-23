@@ -8,6 +8,8 @@ Pentru fiecare cadru primit:
      publică QoS 1 retained pe parksync/v1/spot/{lot}/{n} și îl șterge din buffer doar după PUBACK.
      (rezultatul buclei de optimizare: FIFO retrimite istoric vechi după o pană -> ocupări fantomă)
 Starea gateway-ului: Last Will 'offline' retained pe parksync/v1/gateway/{gw}/status.
+Senzorii locurilor publice vin din registrul local; cei ai locurilor private sunt înrolați din mers de backend,
+prin mesaje retained pe parksync/v1/enroll/{sid} (planul de control). Un senzor neînrolat e respins.
 
 Rulare: python -m parksync_live.gateway --id gw-centru --udp 1700 --mqtt 127.0.0.1:1883
 """
@@ -17,7 +19,7 @@ from collections import OrderedDict
 
 from . import frame as fr
 from . import mqtt_codec as m
-from .common import T_GW_STATS, T_GW_STATUS, T_SPOT, load_registry, now_ms, udp_loop_factory, udp_socket
+from .common import T_ENROLL, T_GW_STATS, T_GW_STATUS, T_SPOT, load_registry, now_ms, udp_loop_factory, udp_socket
 from .mqtt_client import MQTTClient
 
 log = logging.getLogger("gateway")
@@ -27,7 +29,7 @@ WINDOW = 64                    # câte publicări QoS1 pot fi în zbor simultan
 class Gateway(asyncio.DatagramProtocol):
     def __init__(self, gw_id: str, mqtt: MQTTClient, master: bytes, policy: str = "coalesce"):
         reg = load_registry()
-        self.gw, self.mqtt, self.policy = gw_id, mqtt, policy
+        self.gw, self.mqtt, self.policy, self.master = gw_id, mqtt, policy, master
         self.sensors = {s["sid"]: s for s in reg["sensors"]}
         self.keys = {sid: fr.node_key(master, sid) for sid in self.sensors}
         self.last_seq: dict[int, int] = {}
@@ -35,6 +37,20 @@ class Gateway(asyncio.DatagramProtocol):
         self.wake = asyncio.Event()
         self.st = dict(rx=0, bad_len=0, bad_crc=0, bad_mac=0, unknown=0, duplicate=0, replay=0,
                        accepted=0, coalesced=0, published=0, publish_fail=0, max_buffer=0)
+
+    # ---- înrolare (plan de control)
+    def enroll(self, info: dict):
+        """Adaugă un senzor de loc privat: de acum cadrele lui sunt acceptate (cheia se derivă din ID)."""
+        sid = int(info["sid"])
+        if sid not in self.sensors:
+            log.info("senzor înrolat: %s pentru %s", sid, info.get("lot"))
+        self.sensors[sid] = {"sid": sid, "lot": info["lot"], "n": info.get("n", 1), "mount": info.get("mount", "sol")}
+        self.keys[sid] = fr.node_key(self.master, sid)
+        self.st["enrolled"] = sum(1 for s in self.sensors.values() if str(s["lot"]).startswith("S"))
+
+    def on_mqtt(self, pub):
+        if pub.topic.startswith("parksync/v1/enroll/") and pub.payload:
+            self.enroll(json.loads(pub.payload))
 
     # ---- radio
     def connection_made(self, tr):
@@ -134,8 +150,10 @@ async def amain(a):
     mqtt = MQTTClient(f"gateway-{a.id}", host, int(port), keepalive=5,
                       will=m.Publish(status, b"offline", 1, True), username=a.user, password=a.password)
     mqtt.on_connect = lambda: mqtt.publish(status, "online", qos=1, retain=True)
-    mqtt.start()
     gw = Gateway(a.id, mqtt, fr.DEMO_MASTER_KEY, a.policy)
+    mqtt.on_message = gw.on_mqtt
+    await mqtt.subscribe(T_ENROLL.format(sid="+"), 1)
+    mqtt.start()
     await asyncio.get_running_loop().create_datagram_endpoint(lambda: gw, sock=udp_socket(bind=("127.0.0.1", a.udp)))
     log.info("gateway %s: UDP :%d -> MQTT %s (politică buffer: %s)", a.id, a.udp, a.mqtt, a.policy)
     await asyncio.gather(gw.forward_loop(), gw.stats_loop())

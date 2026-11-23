@@ -79,6 +79,25 @@ export default function HostScreen() {
                 {x.min_trust ? <Tag label={`Scor minim ${x.min_trust}`} icon="shield" /> : <Tag label="Oricine poate rezerva" />}
                 {!x.active ? <Tag label="Pus pe pauză" tone="warn" /> : null}
               </View>
+              {x.sensor ? (
+                <View style={s.sensorRow}>
+                  <View style={[s.dot, { backgroundColor: !x.sensor.healthy ? c.warn : x.sensor.occupied ? c.brand : c.ok }]} />
+                  <T v="sub" style={{ flex: 1 }}>
+                    Senzorul {x.sensor.label}{' '}
+                    {!x.sensor.healthy ? (x.sensor.obstructed ? 'pare acoperit' : 'nu răspunde') : x.sensor.occupied ? 'vede o mașină pe loc' : 'vede locul liber'}
+                  </T>
+                </View>
+              ) : null}
+              {x.events.length ? (
+                <View style={{ gap: 6 }}>
+                  {x.events.slice(0, 3).map((e) => (
+                    <View key={`${e.ts}-${e.kind}`} style={{ flexDirection: 'row', gap: sp(2) }}>
+                      <T v="sub" color={c.faint} style={{ width: 42 }}>{hhmm(e.ts)}</T>
+                      <T v="sub" color={e.kind === 'ocupat_fara_rezervare' || e.kind === 'senzor_acoperit' ? c.warn : c.text} style={{ flex: 1 }}>{e.text}</T>
+                    </View>
+                  ))}
+                </View>
+              ) : null}
               {x.next_booking ? (
                 <Press onPress={() => router.push(`/booking/${x.next_booking?.id}`)} style={s.next}>
                   <Ionicons name="car-sport" size={18} color={c.brand} />
@@ -104,5 +123,7 @@ const s = StyleSheet.create({
   screen: { flex: 1, backgroundColor: c.bg },
   wrap: { padding: sp(4), gap: sp(3.5), maxWidth: 640, width: '100%', alignSelf: 'center', flexGrow: 1 },
   stat: { fontSize: 22, lineHeight: 28 },
+  sensorRow: { flexDirection: 'row', alignItems: 'center', gap: 8 },
+  dot: { width: 8, height: 8, borderRadius: 4 },
   next: { flexDirection: 'row', alignItems: 'center', gap: 10, backgroundColor: c.brandTint, borderRadius: r.s, padding: sp(3) },
 });

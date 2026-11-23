@@ -4,7 +4,8 @@
   python scripts/run_live.py --experiment            # fazele: normal -> atac -> pană broker -> crash gateway
   python scripts/run_live.py --experiment --loss 0.2 # același experiment pe radio cu 20% pierderi
 
-Procese: broker MQTT (:1883), backend (:8080), gateway (UDP :1700), feeds (barieră + CubeSat), flota de senzori.
+Procese: broker MQTT (:1883), backend (:8080), gateway (UDP :1700), feeds (barieră + CubeSat), flota de senzori,
+senzorii locurilor private (timp real).
 Logurile fiecărui proces: logs/<nume>.log. Rezultatul experimentului: results/live_report_loss<X>.md (+ .json).
 """
 from __future__ import annotations
@@ -139,8 +140,9 @@ def main():
                                *(["--host", "0.0.0.0"] if a.lan else [])])
     gateway = Proc("gateway", ["parksync_live.gateway", "--policy", a.policy])
     feeds = Proc("feeds", ["parksync_live.feeds", *clk])
+    private = Proc("private_nodes", ["parksync_live.private_nodes"])   # senzorii locurilor private, timp real
     sensors = Proc("sensors", ["parksync_live.sensors", "--loss", str(a.loss), *clk])
-    procs = [broker, backend, gateway, feeds, sensors]
+    procs = [broker, backend, gateway, feeds, sensors, private]
     api = API.format(port=a.port)
     try:
         broker.start()

@@ -273,3 +273,81 @@ def test_shortlist_keeps_guaranteed_alternatives():
     out = rank(m, d, UNIRII, monday(10), 120, public_lots=lots, max_walk_min=20, limit=6)
     assert len(out) == 6 and {o["id"] for o in out if o["type"] == "private"} == {near, far}
     assert [o["cost_min"] for o in out] == sorted(o["cost_min"] for o in out)
+
+
+# ---------------------------------------------------------------- senzorul locului privat
+def _sensor_of(m, spot):
+    return m._spot(spot)["sensor_id"]
+
+
+def test_each_spot_gets_a_unique_sensor():
+    m, host, _, spot = setup()
+    other = m.create_spot(host, "Garaj vecin", "Str. Test 3", 46.77, 23.59, "garaj", 3,
+                          [{"days": [0], "start": "08:00", "end": "12:00"}], now=monday(6))["id"]
+    a, b = _sensor_of(m, spot), _sensor_of(m, other)
+    assert a >= 900_001 and b == a + 1
+    assert set(m.enrollments()) == {(a, spot), (b, other)}
+    assert m.sensor_health(spot, now=monday(7))["healthy"] is False          # încă nicio citire
+
+
+def test_sensor_checks_in_and_out_and_measures_lateness():
+    m, host, driver, spot = setup(price=6.0)
+    sid = _sensor_of(m, spot)
+    b = m.book(driver, spot, monday(10), monday(11), now=monday(9))
+    assert m.sensor_event(sid, False, monday(9, 50)) is None                  # prima citire: locul e liber
+    assert m.sensor_event(sid, True, monday(9, 58)) == "checkin"              # mașina apare, rezervarea pornește singură
+    v = m.booking_view(b["id"], driver, now=monday(10))
+    assert v["status"] == "active" and v["checkin_src"] == "senzor" and v["checkin_ts"] == monday(9, 58)
+    assert m.sensor_event(sid, True, monday(10, 30)) is None                  # heartbeat: nimic nou
+    assert m.sensor_event(sid, False, monday(11, 20)) == "checkout"           # pleacă cu 20 min întârziere
+    done = m.booking_view(b["id"], driver, now=monday(11, 30))
+    assert done["status"] == "completed" and done["checkout_src"] == "senzor" and done["late_min"] == 20
+    assert done["late_fee"] == 4.0                                            # 20 min x 6 cr/h x 2
+    kinds = [e["kind"] for e in m.spot_events(spot)]
+    assert kinds == ["plecare", "sosire"] and "20 min" in m.spot_events(spot)[0]["text"]
+
+
+def test_manual_checkout_is_refused_while_the_sensor_still_sees_the_car():
+    m, _, driver, spot = setup()
+    sid = _sensor_of(m, spot)
+    b = m.book(driver, spot, monday(10), monday(11), now=monday(9))
+    m.sensor_event(sid, False, monday(9, 55))
+    m.sensor_event(sid, True, monday(10))
+    m.sensor_event(sid, True, monday(10, 29))                                 # heartbeat: senzorul e viu
+    with pytest.raises(MarketError) as e:
+        m.checkout(driver, b["id"], now=monday(10, 30))
+    assert e.value.code == 409 and "Senzorul" in e.value.message
+    # senzorul tace de peste 3 minute: aplicația poate încheia manual, ca rezervă
+    done = m.checkout(driver, b["id"], now=monday(10, 40))
+    assert done["status"] == "completed" and done["checkout_src"] == "manual"
+
+
+def test_obstructed_sensor_allows_manual_flow_and_alerts_host():
+    m, _, driver, spot = setup()
+    sid = _sensor_of(m, spot)
+    b = m.book(driver, spot, monday(10), monday(11), now=monday(9))
+    m.checkin(driver, b["id"], now=monday(10))
+    assert m.sensor_event(sid, True, monday(10, 5), obstructed=True) == "obstructed"
+    assert m.sensor_health(spot, now=monday(10, 6))["healthy"] is False
+    assert m.checkout(driver, b["id"], now=monday(10, 30))["status"] == "completed"
+    assert m.spot_events(spot)[0]["kind"] == "senzor_acoperit"
+
+
+def test_car_without_booking_while_host_is_away_raises_an_alert():
+    m, _, _, spot = setup()
+    sid = _sensor_of(m, spot)
+    m.sensor_event(sid, False, monday(9))
+    assert m.sensor_event(sid, True, monday(12)) == "intrusion"               # luni la 12: gazda e plecată
+    assert m.spot_events(spot)[0]["kind"] == "ocupat_fara_rezervare"
+    m.sensor_event(sid, False, monday(13))
+    assert m.sensor_event(sid, True, monday(19)) is None                      # seara: e mașina gazdei, nu e alertă
+
+
+def test_late_or_unknown_sensor_messages_are_ignored():
+    m, _, driver, spot = setup()
+    sid = _sensor_of(m, spot)
+    assert m.sensor_event(123, True, monday(10)) is None                      # senzor fără loc
+    m.book(driver, spot, monday(10), monday(11), now=monday(9))
+    m.sensor_event(sid, False, monday(10, 5))
+    assert m.sensor_event(sid, True, monday(10)) is None                      # citire mai veche decât ultima
+    assert m.sensor_health(spot, now=monday(10, 6))["occupied"] is False
