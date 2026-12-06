@@ -8,3 +8,9 @@ results/*.tmp
 .pytest_cache/
 data/parksync_market.db
 data/osm_search_raw.json
+
+# documente: fișiere intermediare
+docs/articol/tpl/
+docs/articol/page-*.jpg
+docs/prezentare/preview/
+docs/prezentare/shots/_probe.png

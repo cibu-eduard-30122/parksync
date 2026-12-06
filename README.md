@@ -32,7 +32,9 @@ Proiect pentru Rețele de Calculatoare / IoT (UTCN), încadrat în tema „CubeS
 | Modelul de încredere (marjă adaptivă) și potrivirea după cost generalizat | `parksync_live/trust.py`, `matching.py` | gata |
 | Căutare de destinații: nume parțiale, prescurtări, greșeli de tastare, stradă + număr | `parksync_live/search.py`, `scripts/fetch_search_index.py` | gata |
 | Simulare cu 900 de șoferi și 350 de gazde | `scripts/simulate_market.py` → `results/market_report.md` | gata |
-| Aplicația Android (Expo SDK 58, Expo Router, react-native-maps) | `mobile/` | reproiectată; verificată în browser, netestată pe un telefon |
+| Aplicația Android (Expo SDK 58, Expo Router, react-native-maps) | `mobile/` | rulează pe telefon prin Expo Go |
+| Articolul științific (șablon IEEE, în română) | `docs/articol/ParkSync_articol_IEEE.docx` și `.pdf`; se regenerează cu `articol.py` + `figuri.py` | gata |
+| Prezentarea (16 slide-uri, tranziții Morph, animații, agendă interactivă) | `docs/prezentare/ParkSync_prezentare.pptx`; se regenerează cu `prezentare.py` | gata |
 | Experiment live cu defecte (atac, pană broker, crash gateway) | `scripts/run_live.py --experiment` → `results/live_report_*.md` | gata |
 | Teste Python (67) | `tests/` | trec |
 
@@ -415,4 +417,3 @@ Releul CubeSat e potrivit pentru agregate (numărul de mașini dintr-o parcare m
 - Piața: comportamentul șoferilor și al gazdelor din simulare e ipotetic. Nu există date reale de utilizare.
 - Juridic: locurile de reședință închiriate de la primărie nu pot fi, de regulă, subînchiriate. Modelul are sens pentru
   locuri aflate în proprietate (curți, garaje, parcări de firmă). Răspunderea pentru daune nu e tratată.
-- Aplicația mobilă a fost verificată în browser, nu pe un telefon.
