@@ -110,7 +110,7 @@ export default function HostScreen() {
               <View style={{ flexDirection: 'row', alignItems: 'center', gap: sp(3) }}>
                 <View style={{ flex: 1, gap: 2 }}>
                   <T v="h" numberOfLines={1}>{x.title}</T>
-                  <T v="sub" numberOfLines={1}>{KIND_LABEL[x.kind] ?? x.kind}, {lei(x.price)} pe oră · {lei(x.earned)} câștigat</T>
+                  <T v="sub" numberOfLines={1}>{KIND_LABEL[x.kind] ?? x.kind}, {lei(x.price)} pe oră, {lei(x.earned)} câștigat</T>
                   <T v="sub" numberOfLines={1}>{x.address}</T>
                 </View>
                 <Switch value={x.active} onValueChange={(v) => toggle(x, v)} trackColor={{ true: c.brand, false: c.line }} thumbColor={c.text} />

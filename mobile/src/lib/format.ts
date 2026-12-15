@@ -55,7 +55,8 @@ export function lei(n: number): string {
   const v = Math.round(n * 100) / 100;
   const [int, dec] = Math.abs(v).toFixed(2).split('.');
   const grouped = int.replace(/\B(?=(\d{3})+(?!\d))/g, '.');
-  return `${v < 0 ? '−' : ''}${grouped}${dec === '00' ? '' : `,${dec}`} lei`;
+  // spațiu care nu se desparte: „lei” nu ajunge niciodată singur pe rândul următor
+  return `${v < 0 ? '−' : ''}${grouped}${dec === '00' ? '' : `,${dec}`}\u00A0lei`;
 }
 
 /** Preț pe oră scurt, pentru ace pe hartă: „4,5”. */

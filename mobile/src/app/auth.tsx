@@ -5,6 +5,7 @@ import { useState } from 'react';
 import { KeyboardAvoidingView, Platform, ScrollView, StyleSheet, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
+import { MarkBay } from '@/components/brand';
 import { Button, errorText, FadeIn, Field, IconButton, Notice, Segmented, success, T } from '@/components/ui';
 import { useParkSync } from '@/lib/store';
 import { c, sp } from '@/lib/theme';
@@ -47,7 +48,7 @@ export default function AuthScreen() {
       <KeyboardAvoidingView style={{ flex: 1 }} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
         <ScrollView contentContainerStyle={s.wrap} keyboardShouldPersistTaps="handled">
           <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
-            <View style={s.mark}><T v="title" color={c.onBrand}>P</T></View>
+            <MarkBay size={44} />
             <IconButton icon="close" label="Închide" onPress={() => router.back()} />
           </View>
 
@@ -90,5 +91,4 @@ export default function AuthScreen() {
 
 const s = StyleSheet.create({
   wrap: { padding: sp(5), gap: sp(7), paddingBottom: sp(10), maxWidth: 520, width: '100%', alignSelf: 'center' },
-  mark: { width: 44, height: 44, borderRadius: 10, backgroundColor: c.brand, alignItems: 'center', justifyContent: 'center' },
 });

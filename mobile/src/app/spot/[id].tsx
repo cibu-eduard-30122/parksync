@@ -6,19 +6,44 @@ import { useCallback, useState } from 'react';
 import { Pressable, ScrollView, StyleSheet, View } from 'react-native';
 
 import { HostRow } from '@/components/cards';
+import { MapThumb } from '@/components/MapThumb';
 import { MapCanvas } from '@/components/MapCanvas';
+import { Gallery } from '@/components/Photos';
 import { PayPicker, PriceBreakdown, type PayChoice } from '@/components/pay';
-import { Button, Card, Chip, errorText, FadeIn, Loading, Notice, Row, Segmented, Stepper, success, T, Tag, tap, useLoad } from '@/components/ui';
+import { Button, Card, Chip, errorText, FadeIn, IconTile, Loading, Notice, Row, Segmented, Stepper, success, T, Tag, tap, useLoad, type IconName } from '@/components/ui';
 import { api, type Spot, type SubQuote } from '@/lib/api';
 import { dayLabel, daysLabel, duration, hhmm, KIND_LABEL, lei } from '@/lib/format';
 import { useParkSync } from '@/lib/store';
-import { c, sp } from '@/lib/theme';
+import { c, KIND_COLOR, lift, r, sp } from '@/lib/theme';
 
 const DURATIONS = [60, 120, 180, 240, 480];
 const STARTS = [{ v: 0, label: 'Acum' }, { v: 30, label: 'În 30 min' }, { v: 60, label: 'Într-o oră' }, { v: 180, label: 'În 3 ore' }];
 const DAYS = ['L', 'M', 'M', 'J', 'V', 'S', 'D'];
 const toMin = (t: string) => Number(t.slice(0, 2)) * 60 + Number(t.slice(3, 5));
 const toStr = (m: number) => `${String(Math.floor(m / 60)).padStart(2, '0')}:${String(m % 60).padStart(2, '0')}`;
+
+const KIND_ICON: Record<string, IconName> = { curte: 'home', alee: 'git-commit', garaj: 'cube', teren: 'leaf', bloc: 'business', subteran: 'layers', firma: 'briefcase' };
+
+function Fact({ icon, label, color }: { icon: IconName; label: string; color: string }) {
+  return (
+    <View style={s.fact}>
+      <IconTile icon={icon} color={color} size={44} />
+      <T v="sub" style={{ fontSize: 12.5, lineHeight: 16, textAlign: 'center', color: c.text }}>{label}</T>
+    </View>
+  );
+}
+
+function Know({ icon, title, text, color }: { icon: IconName; title: string; text: string; color: string }) {
+  return (
+    <View style={{ flexDirection: 'row', gap: sp(3) }}>
+      <IconTile icon={icon} color={color} size={36} />
+      <View style={{ flex: 1, gap: 2 }}>
+        <T v="strong">{title}</T>
+        <T v="sub">{text}</T>
+      </View>
+    </View>
+  );
+}
 
 export default function SpotScreen() {
   const p = useLocalSearchParams<{ id: string; start?: string; dur?: string; sub?: string }>();
@@ -95,6 +120,12 @@ function SpotBody({ d, startTs, fixedStart, offset, setOffset, dur, setDur, init
     }
   };
 
+  const tags = (
+    <>
+      <Tag label="Loc garantat" tone="brand" icon="checkmark-circle" />
+      {d.subs ? <Tag label={`Abonament −${Math.round(d.sub_discount * 100)}%`} tone="time" icon="repeat" /> : null}
+    </>
+  );
   const total = kind === 'once' ? q?.total ?? 0 : sq?.total ?? 0;
   const ready = kind === 'once' ? Boolean(q?.ok) : Boolean(sq);
   const canPay = Boolean(user) && ready && pay !== null && Boolean(user?.plate);
@@ -103,39 +134,77 @@ function SpotBody({ d, startTs, fixedStart, offset, setOffset, dur, setDur, init
     <View style={{ flex: 1, backgroundColor: c.bg }}>
       <Stack.Screen options={{ title: KIND_LABEL[d.kind] ?? 'Loc privat' }} />
       <ScrollView contentContainerStyle={s.wrap}>
-        <FadeIn style={{ gap: sp(2) }}>
-          <T v="title">{d.title}</T>
-          <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
-            <Tag label={`${lei(d.price)} / oră`} tone="brand" />
-            <Tag label={`plătești maximum ${d.day_cap_hours} ore pe zi`} icon="pricetag" />
-            {d.subs ? <Tag label={`Abonament −${Math.round(d.sub_discount * 100)}%`} tone="time" icon="repeat" /> : null}
-            {d.covered ? <Tag label="Acoperit" icon="umbrella" /> : null}
-            {d.ev ? <Tag label="Încărcare EV" icon="flash" /> : null}
-            {d.min_trust ? <Tag label={`Scor minim ${d.min_trust}`} icon="shield" /> : null}
-          </View>
-        </FadeIn>
+        {/* pozele gazdei; până le pune, locul pe harta 3D */}
+        <View style={s.hero}>
+          {d.photos?.length ? (
+            <Gallery base={baseUrl} photos={d.photos} style={{ aspectRatio: 4 / 3, maxHeight: 420 }}>
+              <View style={s.heroTags} pointerEvents="none">{tags}</View>
+            </Gallery>
+          ) : (
+            <>
+              <MapThumb lat={d.lat} lon={d.lon} seed={d.id} zoom={16.6} pitch={60} style={{ aspectRatio: 16 / 9, maxHeight: 360 }} />
+              <View style={s.heroMark}><View style={s.heroDot} /></View>
+              <View style={s.heroTags}>{tags}</View>
+            </>
+          )}
+        </View>
 
-        <FadeIn delay={60}>
+        <View style={{ gap: sp(1.5) }}>
+          <T v="title" style={{ fontSize: 26, lineHeight: 30 }}>{d.title}</T>
+          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+            {d.host.host_rating ? (
+              <>
+                <Ionicons name="star" size={14} color={c.text} />
+                <T v="strong">{d.host.host_rating.toFixed(1).replace('.', ',')}</T>
+                <T v="sub" numberOfLines={1} style={{ flexShrink: 1 }}>
+                  ({d.host.host_rating_n} {d.host.host_rating_n === 1 ? 'notă' : 'note'}), {d.address.split(',')[0]}
+                </T>
+              </>
+            ) : <T v="sub" numberOfLines={1} style={{ flexShrink: 1 }}>Loc nou, {d.address.split(',')[0]}</T>}
+          </View>
+        </View>
+
+        {/* faptele cheie, pe un rând */}
+        <View style={s.facts}>
+          <Fact icon={KIND_ICON[d.kind] ?? 'home'} color={KIND_COLOR[d.kind] ?? c.brand} label={KIND_LABEL[d.kind] ?? 'Loc privat'} />
+          <Fact icon={d.covered ? 'umbrella' : 'sunny'} color={d.covered ? KIND_COLOR.subteran : c.amber} label={d.covered ? 'Acoperit' : 'Descoperit'} />
+          <Fact icon={d.ev ? 'flash' : 'flash-off'} color={d.ev ? c.ok : c.faint} label={d.ev ? 'Încărcare EV' : 'Fără EV'} />
+          <Fact icon="pricetag" color={KIND_COLOR.firma} label={`Max. ${d.day_cap_hours} ore plătite/zi`} />
+        </View>
+
+        <View style={s.sensor}>
+          <IconTile icon="radio" color={c.brand} size={36} />
+          <T v="body" style={{ flex: 1, fontSize: 14, lineHeight: 20 }}>
+            <T v="strong" style={{ fontSize: 14 }}>Senzor ParkSync pe loc. </T>
+            Vezi dacă locul e liber înainte să pleci, iar sosirea și plecarea se înregistrează singure.
+          </T>
+        </View>
+
+        <View style={{ gap: sp(3) }}>
+          <T v="h">Gazda ta</T>
+          <Card><HostRow host={d.host} /></Card>
+        </View>
+
+        <View style={{ gap: sp(3) }}>
+          <T v="h">Unde e</T>
           <View style={s.mapWrap}>
-            <MapCanvas style={{ height: 170 }} interactive={false} center={{ latitude: d.lat, longitude: d.lon }} delta={0.006}
+            <MapCanvas style={{ height: 190 }} interactive={false} center={{ latitude: d.lat, longitude: d.lon }} delta={0.006}
               pins={[{ id: 'spot', lat: d.lat, lon: d.lon, label: d.exact ? 'P' : '≈', tone: 'private' }]} />
           </View>
-          <View style={{ flexDirection: 'row', gap: 8, alignItems: 'center', marginTop: sp(2.5) }}>
-            <Ionicons name={d.exact ? 'location' : 'lock-closed'} size={15} color={d.exact ? c.brand : c.sub} />
+          <View style={{ flexDirection: 'row', gap: 8, alignItems: 'flex-start' }}>
+            <Ionicons name={d.exact ? 'location' : 'lock-closed-outline'} size={16} color={d.exact ? c.brand : c.sub} style={{ marginTop: 2 }} />
             <T v="sub" style={{ flex: 1 }}>
-              {d.exact ? d.address : `${d.address}. Adresa exactă și instrucțiunile de acces apar după rezervare.`}
+              {d.exact ? d.address : 'Zona aproximativă. Adresa exactă, codul porții și indicațiile gazdei apar după rezervare.'}
             </T>
           </View>
-        </FadeIn>
+        </View>
 
-        <FadeIn delay={120}><Card><HostRow host={d.host} kind={d.kind} /></Card></FadeIn>
-
-        <FadeIn delay={180}>
+        <View style={{ gap: sp(2) }}>
+          <T v="h">Când e liber</T>
           <Card style={{ gap: sp(1) }}>
-            <T v="label" style={{ marginBottom: sp(1) }}>Când e liber locul</T>
             {d.windows.map((w) => <Row key={`${w.days.join()}-${w.start}`} k={daysLabel(w.days)} v={`${w.start} – ${w.end}`} />)}
           </Card>
-        </FadeIn>
+        </View>
 
         {!d.mine ? (
           <FadeIn delay={240} style={{ gap: sp(3) }}>
@@ -214,12 +283,23 @@ function SpotBody({ d, startTs, fixedStart, offset, setOffset, dur, setDur, init
           <Notice tone="info" icon="key" text="Acesta e locul tău. Îl administrezi din modul gazdă, la „Locurile mele”." />
         )}
 
+        <View style={{ gap: sp(3) }}>
+          <T v="h">De știut</T>
+          <Know icon="calendar-clear" color={c.ok} title="Anulare gratuită"
+            text={kind === 'once' && q ? `Până ${dayLabel(q.start_ts - 1800)} la ${hhmm(q.start_ts - 1800)} (cu 30 de minute înainte). După aceea, gazda primește jumătate.` : 'Până cu 30 de minute înainte de sosire. După aceea, gazda primește jumătate.'} />
+          <Know icon="time" color={c.amber} title="Pleacă la timp" text="Minutele peste ora de plecare se plătesc dublu, pentru că gazda are nevoie de loc." />
+          <Know icon="walk" color={c.bad} title="Neprezentare" text="Dacă nu ajungi în 30 de minute de la început, rezervarea se încheie și se plătește integral." />
+        </View>
+
         {d.reviews?.length ? (
           <FadeIn delay={300} style={{ gap: sp(2.5) }}>
             <T v="label">Ce spun șoferii</T>
             {d.reviews.map((rv) => (
               <Card key={`${rv.ts}-${rv.by}`} pad={3.5} style={{ gap: 4 }}>
-                <T v="sub"><T v="sub" color={c.warn}>{'★'.repeat(rv.stars)}</T><T v="sub" color={c.line}>{'★'.repeat(5 - rv.stars)}</T>  {rv.by}</T>
+                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 2 }}>
+                  {[0, 1, 2, 3, 4].map((k) => <Ionicons key={k} name="star" size={13} color={k < rv.stars ? c.amber : c.line} />)}
+                  <T v="sub" style={{ marginLeft: sp(1.5) }}>{rv.by}</T>
+                </View>
                 <T v="body">{rv.comment}</T>
               </Card>
             ))}
@@ -229,13 +309,15 @@ function SpotBody({ d, startTs, fixedStart, offset, setOffset, dur, setDur, init
 
       {!d.mine ? (
         <View style={s.cta}>
-          <View style={{ flex: 1 }}>
-            <T v="num" style={{ fontSize: 22, lineHeight: 26 }}>{ready ? lei(total) : ''}</T>
-            <T v="sub">{!user ? 'cont necesar' : kind === 'sub' ? 'la 4 săptămâni' : 'cu taxa inclusă'}</T>
+          <View style={s.ctaInner}>
+            <View style={{ flex: 1 }}>
+              <T v="num" style={{ fontSize: 22, lineHeight: 26 }}>{ready ? lei(total) : `${lei(d.price)} / oră`}</T>
+              <T v="sub" numberOfLines={1}>{kind === 'sub' ? 'total la 4 săptămâni' : ready && q ? `total, ${hhmm(q.start_ts)}–${hhmm(q.end_ts)}` : 'plus taxa de serviciu de 7%'}</T>
+            </View>
+            <Button style={{ flex: 1.4 }} label={!user ? 'Intră în cont' : kind === 'sub' ? 'Abonează-te' : 'Plătește și rezervă'}
+              icon={user ? (kind === 'sub' ? 'repeat' : 'lock-closed') : 'person'}
+              onPress={act} loading={busy} disabled={Boolean(user) && !canPay} />
           </View>
-          <Button style={{ flex: 1.4 }} label={!user ? 'Intră în cont' : kind === 'sub' ? 'Abonează-te' : 'Plătește și rezervă'}
-            icon={user ? (kind === 'sub' ? 'repeat' : 'lock-closed') : 'person'}
-            onPress={act} loading={busy} disabled={Boolean(user) && !canPay} />
         </View>
       ) : null}
     </View>
@@ -243,11 +325,19 @@ function SpotBody({ d, startTs, fixedStart, offset, setOffset, dur, setDur, init
 }
 
 const s = StyleSheet.create({
-  wrap: { padding: sp(4), gap: sp(5), paddingBottom: sp(30), maxWidth: 640, width: '100%', alignSelf: 'center' },
+  wrap: { padding: sp(4), gap: sp(6), paddingBottom: sp(30), maxWidth: 720, width: '100%', alignSelf: 'center' },
+  hero: { marginHorizontal: -sp(4), marginTop: -sp(4) },
+  heroMark: { position: 'absolute', left: '50%', top: '50%', marginLeft: -16, marginTop: -16, width: 32, height: 32, borderRadius: 16, backgroundColor: 'rgba(255,255,255,.92)', alignItems: 'center', justifyContent: 'center' },
+  heroDot: { width: 16, height: 16, borderRadius: 8, backgroundColor: c.brand, borderWidth: 3, borderColor: c.time },
+  heroTags: { position: 'absolute', left: sp(4), top: sp(3), flexDirection: 'row', gap: 6 },
+  facts: { flexDirection: 'row', borderTopWidth: 1, borderBottomWidth: 1, borderColor: c.line, paddingVertical: sp(3.5) },
+  fact: { flex: 1, alignItems: 'center', gap: sp(2), paddingHorizontal: 2 },
+  sensor: { flexDirection: 'row', gap: sp(3), alignItems: 'center', backgroundColor: c.brandTint, borderRadius: r.m, padding: sp(3.5) },
   mapWrap: { borderRadius: 18, overflow: 'hidden', borderWidth: 1, borderColor: c.line },
   chips: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
   between: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
   day: { width: 38, height: 38, borderRadius: 19, alignItems: 'center', justifyContent: 'center', backgroundColor: c.sunken },
   dayOn: { backgroundColor: c.brand },
-  cta: { position: 'absolute', left: 0, right: 0, bottom: 0, flexDirection: 'row', alignItems: 'center', gap: sp(4), padding: sp(4), paddingBottom: sp(6), backgroundColor: c.bg, borderTopWidth: 1, borderTopColor: c.line },
+  ctaInner: { flexDirection: 'row', alignItems: 'center', gap: sp(4), width: '100%', maxWidth: 720, alignSelf: 'center' },
+  cta: { position: 'absolute', left: 0, right: 0, bottom: 0, padding: sp(4), paddingBottom: sp(6), backgroundColor: c.surface, borderTopWidth: 1, borderTopColor: c.line, ...lift(2) },
 });

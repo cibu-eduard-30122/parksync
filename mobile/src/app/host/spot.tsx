@@ -5,8 +5,9 @@ import { useRef, useState } from 'react';
 import { Pressable, ScrollView, StyleSheet, View } from 'react-native';
 
 import { MapCanvas, type MapHandle } from '@/components/MapCanvas';
+import { draftFrom, PhotoEditor, syncPhotos, type DraftPhoto } from '@/components/Photos';
 import { Button, Card, Chip, errorText, Field, IconButton, Loading, Notice, Press, Segmented, Stepper, success, T, tap, useLoad } from '@/components/ui';
-import { api, type MySpot, type Window } from '@/lib/api';
+import { api, type MySpot, type Photo, type Window } from '@/lib/api';
 import { KIND_LABEL, lei } from '@/lib/format';
 import { useParkSync } from '@/lib/store';
 import { c, font, r, sp } from '@/lib/theme';
@@ -55,6 +56,11 @@ function SpotForm({ spot }: { spot?: MySpot }) {
   const price = rg ? Math.min(rg.max, Math.max(rg.min, chosen ?? rg.recommended)) : chosen ?? 0;
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
+  // pozele: ciorna din formular și ce e deja pe server; locul nou primește id la prima salvare (dacă o poză nu urcă,
+  // a doua apăsare pe buton nu mai creează încă un loc)
+  const [photos, setPhotos] = useState<DraftPhoto[]>(() => draftFrom(baseUrl, spot?.photos));
+  const [onServer, setOnServer] = useState<Photo[]>(spot?.photos ?? []);
+  const [savedId, setSavedId] = useState<number | null>(spot?.id ?? null);
 
   const patch = (i: number, w: Partial<Window>) => setWindows((ws) => ws.map((x, j) => (j === i ? { ...x, ...w } : x)));
   const useMine = async () => {
@@ -69,13 +75,26 @@ function SpotForm({ spot }: { spot?: MySpot }) {
     setErr(null);
     const body = { title, address, kind, lat: pos.lat, lon: pos.lon, price, windows, covered, ev, min_trust: minTrust, access_notes: notes,
       subs, sub_discount: subDiscount };
+    let id = savedId;
     try {
-      if (spot) await api.updateSpot(baseUrl, token, spot.id, body);
-      else await api.createSpot(baseUrl, token, body);
+      if (id) await api.updateSpot(baseUrl, token, id, body);
+      else {
+        id = (await api.createSpot(baseUrl, token, body)).id;
+        setSavedId(id);
+      }
+    } catch (e) {
+      setErr(errorText(e));
+      setBusy(false);
+      return;
+    }
+    try {
+      const now = await syncPhotos(baseUrl, token, id, onServer, photos);
+      setOnServer(now);
+      setPhotos(draftFrom(baseUrl, now));
       success();
       router.back();
     } catch (e) {
-      setErr(errorText(e));
+      setErr(`Locul e salvat, dar pozele nu s-au încărcat toate: ${errorText(e)} Apasă din nou ca să reîncerci.`);
     } finally {
       setBusy(false);
     }
@@ -93,6 +112,11 @@ function SpotForm({ spot }: { spot?: MySpot }) {
           <T v="label">Ce fel de loc</T>
           <View style={s.chips}>{KINDS.map((k) => <Chip key={k} label={KIND_LABEL[k]} active={kind === k} onPress={() => setKind(k)} />)}</View>
         </View>
+      </View>
+
+      <View style={{ gap: sp(2.5) }}>
+        <T v="label">Poze</T>
+        <PhotoEditor value={photos} onChange={setPhotos} onError={setErr} />
       </View>
 
       <View style={{ gap: sp(2.5) }}>
@@ -218,7 +242,7 @@ function SpotForm({ spot }: { spot?: MySpot }) {
         style={{ height: 96, paddingTop: 14, textAlignVertical: 'top', fontFamily: font.medium }} hint="Vizibile doar după rezervare." />
 
       {err ? <Notice text={err} /> : null}
-      <Button label={spot ? 'Salvează modificările' : 'Publică locul'} icon="checkmark" loading={busy} disabled={!rg} onPress={save} />
+      <Button label={savedId ? 'Salvează modificările' : 'Publică locul'} icon="checkmark" loading={busy} disabled={!rg} onPress={save} />
     </ScrollView>
   );
 }

@@ -96,7 +96,7 @@ def rank(market: Market, driver_id: int | None, dest: tuple[float, float], start
                     "host": {"name": host["name"], "score": trust.host_score(hs),
                              "rating": round(host["h_rating_sum"] / host["h_rating_n"], 1) if host["h_rating_n"] else None,
                              "hosted": host["h_done"]},
-                    "covered": bool(s["covered"]), "ev": bool(s["ev"])})
+                    "covered": bool(s["covered"]), "ev": bool(s["ev"]), "photo": market.cover_of(s["id"])})
 
     if not (need_covered or need_ev):
         for lot in public_lots or []:

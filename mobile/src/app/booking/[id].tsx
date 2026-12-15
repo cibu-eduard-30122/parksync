@@ -87,7 +87,7 @@ export default function BookingScreen() {
             <ScoreRing ticks size={196} stroke={9} value={overdue ? 100 : Math.max(0, (100 * left) / total)} color={overdue ? c.bad : c.brand}>
               <View style={{ alignItems: 'center' }}>
                 <T v="sub">{overdue ? 'depășit cu' : driver ? 'mai ai' : 'pleacă în'}</T>
-                <Text style={[s.clock, overdue && { color: c.bad }]}>{duration(Math.abs(left) / 60)}</Text>
+                <Text style={[s.clock, overdue && { color: c.badText }]}>{duration(Math.abs(left) / 60)}</Text>
               </View>
             </ScoreRing>
           ) : b.status === 'confirmed' ? (

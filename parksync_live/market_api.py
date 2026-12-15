@@ -5,11 +5,11 @@ server doar ca hash SHA-256. Parolele sunt păstrate ca hash scrypt cu salt per 
 Endpoint-urile sunt `async` și rulează pe bucla asyncio, deci accesul la SQLite e serializat.
 """
 from __future__ import annotations
-import json, math, random, time
+import base64, binascii, json, math, random, time
 from datetime import datetime, timedelta
 
 from fastapi import APIRouter, Header, Request
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, Response
 from pydantic import BaseModel, Field
 
 from . import trust
@@ -62,6 +62,14 @@ class SpotIn(BaseModel):
     access_notes: str = ""
     subs: bool = True
     sub_discount: float = Field(0.4, ge=0, le=0.6)
+
+
+class PhotoIn(BaseModel):
+    data: str = Field(max_length=3_500_000)   # JPEG în base64 (~2,5 MB)
+
+
+class PhotoOrderIn(BaseModel):
+    keys: list[str] = Field(max_length=20)
 
 
 class SpotPatch(BaseModel):
@@ -300,6 +308,32 @@ def build_router(market: Market, state, demo: bool = True) -> APIRouter:
     @r.patch("/spots/{spot_id}")
     async def spot_patch(spot_id: int, body: SpotPatch, authorization: str | None = Header(None)):
         return market.update_spot(auth(authorization), spot_id, **body.model_dump())
+
+    # ---- poze (gazda le adaugă din aplicație; oricine le vede)
+    @r.post("/spots/{spot_id}/photos")
+    async def photo_add(spot_id: int, body: PhotoIn, authorization: str | None = Header(None)):
+        raw = body.data.split(",", 1)[1] if body.data.startswith("data:") else body.data
+        try:
+            data = base64.b64decode(raw, validate=True)
+        except (binascii.Error, ValueError):
+            raise MarketError("Poza nu se poate citi.")
+        return market.add_photo(auth(authorization), spot_id, data)
+
+    @r.delete("/spots/{spot_id}/photos/{key}")
+    async def photo_remove(spot_id: int, key: str, authorization: str | None = Header(None)):
+        return market.remove_photo(auth(authorization), spot_id, key)
+
+    @r.put("/spots/{spot_id}/photos")
+    async def photo_order(spot_id: int, body: PhotoOrderIn, authorization: str | None = Header(None)):
+        return market.order_photos(auth(authorization), spot_id, body.keys)
+
+    @r.get("/photos/{name}")
+    async def photo_get(name: str):
+        data = market.photo_data(name.removesuffix(".jpg"))
+        if data is None:
+            raise MarketError("Poza nu există.", 404)
+        # cheia e aleatorie și o poză nu se schimbă niciodată: se poate păstra în cache oricât
+        return Response(data, media_type="image/jpeg", headers={"Cache-Control": "public, max-age=31536000, immutable"})
 
     @r.get("/spots/{spot_id}")
     async def spot_get(spot_id: int, start_ts: float | None = None, duration_min: int = 120,

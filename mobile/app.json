@@ -5,13 +5,13 @@
     "version": "0.2.0",
     "orientation": "portrait",
     "icon": "./assets/icon.png",
-    "userInterfaceStyle": "dark",
+    "userInterfaceStyle": "light",
     "ios": {
       "supportsTablet": true
     },
     "android": {
       "adaptiveIcon": {
-        "backgroundColor": "#0B0D10",
+        "backgroundColor": "#2B47F5",
         "foregroundImage": "./assets/android-icon-foreground.png",
         "backgroundImage": "./assets/android-icon-background.png",
         "monochromeImage": "./assets/android-icon-monochrome.png"
@@ -54,9 +54,26 @@
           "defaultChannel": "plecare",
           "enableRemoteNotifications": false
         }
+      ],
+      [
+        "expo-splash-screen",
+        {
+          "image": "./assets/splash-icon.png",
+          "imageWidth": 200,
+          "resizeMode": "contain",
+          "backgroundColor": "#2B47F5"
+        }
+      ],
+      [
+        "expo-image-picker",
+        {
+          "photosPermission": "ParkSync folosește pozele alese de tine ca să arate locul tău de parcare șoferilor.",
+          "cameraPermission": "ParkSync folosește camera ca să fotografiezi locul de parcare pe care îl oferi.",
+          "microphonePermission": false
+        }
       ]
     ],
     "scheme": "parksync",
-    "backgroundColor": "#0B0D10"
+    "backgroundColor": "#2B47F5"
   }
 }

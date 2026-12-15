@@ -55,7 +55,7 @@ export default function LotScreen() {
             <View style={s.track}><View style={[s.fill, { width: `${pct}%`, backgroundColor: col }]} /></View>
             <T v="sub">{lot.live ? `${pct}% ocupat din ${lot.cap} de locuri` : 'Fără date live'}</T>
             <T v="sub">Actualizat {ago(lot.age_s)}</T>
-            {lot.defect ? <T v="sub" color={c.warn}>{lot.defect} senzor(i) acoperiți, excluși din numărătoare</T> : null}
+            {lot.defect ? <T v="sub" color={c.warnText}>{lot.defect} senzor(i) acoperiți, excluși din numărătoare</T> : null}
           </View>
         </Card>
       </FadeIn>

@@ -83,6 +83,9 @@ CREATE TABLE IF NOT EXISTS sensor_state (sensor_id INTEGER PRIMARY KEY, spot_id 
 CREATE TABLE IF NOT EXISTS spot_events (id INTEGER PRIMARY KEY, spot_id INTEGER NOT NULL, booking_id INTEGER, kind TEXT NOT NULL,
   ts REAL NOT NULL, text TEXT NOT NULL);
 CREATE INDEX IF NOT EXISTS spot_events_spot ON spot_events(spot_id, ts);
+CREATE TABLE IF NOT EXISTS spot_photos (key TEXT PRIMARY KEY, spot_id INTEGER NOT NULL, ord INTEGER NOT NULL,
+  w INTEGER NOT NULL, h INTEGER NOT NULL, data BLOB NOT NULL, created REAL NOT NULL);
+CREATE INDEX IF NOT EXISTS spot_photos_spot ON spot_photos(spot_id, ord);
 CREATE TABLE IF NOT EXISTS subscriptions (id INTEGER PRIMARY KEY, driver_id INTEGER NOT NULL, spot_id INTEGER NOT NULL,
   host_id INTEGER NOT NULL, days TEXT NOT NULL, start_min INTEGER NOT NULL, end_min INTEGER NOT NULL,
   pay_method TEXT NOT NULL, method_id INTEGER, status TEXT NOT NULL, period_start REAL NOT NULL, period_end REAL NOT NULL,
@@ -115,6 +118,61 @@ def fuzz(lat: float, lon: float, spot_id: int) -> tuple[float, float]:
     ang, r = h[0] / 255 * 2 * math.pi, 60 + h[1] / 255 * 30
     return (round(lat + r * math.cos(ang) / 110_540, 5),
             round(lon + r * math.sin(ang) / (111_320 * math.cos(math.radians(lat))), 5))
+
+
+PHOTO_MAX = 8                    # poze pe loc
+PHOTO_MAX_BYTES = 2_500_000      # după micșorarea din aplicație o poză are ~200-400 KB
+PHOTO_MIN_SIDE = 320
+
+
+def jpeg_clean(data: bytes) -> tuple[bytes, int, int]:
+    """Verifică un JPEG și scoate metadatele (EXIF cu coordonatele GPS, XMP, IPTC, comentarii).
+
+    Coordonatele din EXIF ar arăta adresa exactă a locului, pe care aplicația o ascunde până la rezervare.
+    Se păstrează doar segmentele necesare desenării (APP0 JFIF, APP2 profil de culoare, APP14 Adobe, tabelele).
+    Întoarce (jpeg_curat, lățime, înălțime)."""
+    if len(data) < 4 or data[:2] != b"\xff\xd8":
+        raise MarketError("Poza trebuie să fie JPEG.")
+    out, i, size = bytearray(b"\xff\xd8"), 2, None
+    while i < len(data):
+        if data[i] != 0xFF:
+            raise MarketError("Poza nu se poate citi.")
+        while i < len(data) and data[i] == 0xFF:      # octeți de umplutură între segmente
+            i += 1
+        if i >= len(data):
+            break
+        m = data[i]
+        i += 1
+        if m == 0xD9:                                   # sfârșitul imaginii fără date: fișier greșit
+            break
+        if 0xD0 <= m <= 0xD7 or m == 0x01:
+            continue
+        if i + 2 > len(data):
+            raise MarketError("Poza nu se poate citi.")
+        seg_len = int.from_bytes(data[i:i + 2], "big")
+        if seg_len < 2 or i + seg_len > len(data):
+            raise MarketError("Poza nu se poate citi.")
+        seg = data[i - 2:i + seg_len]
+        if m in (0xC0, 0xC1, 0xC2, 0xC3, 0xC5, 0xC6, 0xC7, 0xC9, 0xCA, 0xCB, 0xCD, 0xCE, 0xCF) and seg_len >= 7:
+            h, w = int.from_bytes(data[i + 3:i + 5], "big"), int.from_bytes(data[i + 5:i + 7], "big")
+            size = (w, h)
+        if m == 0xDA:
+            # pixelii comprimați, până la primul FFD9 (în date, FF apare doar ca FF00 sau FFD0-D7); ce vine după
+            # (imagini anexate de unele telefoane, „motion photo”) se aruncă
+            end = data.find(b"\xff\xd9", i)
+            if end < 0:
+                raise MarketError("Poza e incompletă.")
+            out += data[i - 2:end + 2]
+            break
+        if not (0xE0 <= m <= 0xEF and m not in (0xE0, 0xE2, 0xEE)) and m != 0xFE:
+            out += seg
+        i += seg_len
+    if not size:
+        raise MarketError("Poza nu se poate citi.")
+    w, h = size
+    if min(w, h) < PHOTO_MIN_SIDE:
+        raise MarketError(f"Poza e prea mică. Folosește una de cel puțin {PHOTO_MIN_SIDE} px pe latura mică.")
+    return bytes(out), w, h
 
 
 class Market:
@@ -449,6 +507,59 @@ class Market:
         return [{"days": d, "start": f"{a // 60:02d}:{a % 60:02d}", "end": f"{b // 60:02d}:{b % 60:02d}"}
                 for (a, b), d in sorted(groups.items(), key=lambda x: (x[1][0], x[0]))]
 
+    # ------------------------------------------------------------------ poze
+    def photos_of(self, spot_id: int) -> list[dict]:
+        return [{"key": r["key"], "url": f"/api/photos/{r['key']}.jpg", "w": r["w"], "h": r["h"]}
+                for r in self.db.execute("SELECT key, w, h FROM spot_photos WHERE spot_id=? ORDER BY ord, created", (spot_id,))]
+
+    def cover_of(self, spot_id: int) -> str | None:
+        r = self.db.execute("SELECT key FROM spot_photos WHERE spot_id=? ORDER BY ord, created LIMIT 1", (spot_id,)).fetchone()
+        return f"/api/photos/{r['key']}.jpg" if r else None
+
+    def _own_spot(self, owner_id: int, spot_id: int):
+        s = self._spot(spot_id)
+        if s["owner_id"] != owner_id:
+            raise MarketError("Locul nu e al tău.", 403)
+        return s
+
+    def add_photo(self, owner_id: int, spot_id: int, data: bytes, now: float | None = None) -> dict:
+        self._own_spot(owner_id, spot_id)
+        if len(data) > PHOTO_MAX_BYTES:
+            raise MarketError("Poza e prea mare (maximum 2,5 MB).")
+        n = self.db.execute("SELECT COUNT(*) FROM spot_photos WHERE spot_id=?", (spot_id,)).fetchone()[0]
+        if n >= PHOTO_MAX:
+            raise MarketError(f"Un loc poate avea cel mult {PHOTO_MAX} poze.")
+        clean, w, h = jpeg_clean(data)
+        key = secrets.token_urlsafe(12)
+        self.db.execute("INSERT INTO spot_photos VALUES (?,?,?,?,?,?,?)", (key, spot_id, n, w, h, clean, now or time.time()))
+        self.db.commit()
+        return {"photos": self.photos_of(spot_id)}
+
+    def remove_photo(self, owner_id: int, spot_id: int, key: str) -> dict:
+        self._own_spot(owner_id, spot_id)
+        if not self.db.execute("DELETE FROM spot_photos WHERE spot_id=? AND key=?", (spot_id, key)).rowcount:
+            raise MarketError("Poza nu există.", 404)
+        self._renumber(spot_id, [p["key"] for p in self.photos_of(spot_id)])
+        return {"photos": self.photos_of(spot_id)}
+
+    def order_photos(self, owner_id: int, spot_id: int, keys: list[str]) -> dict:
+        """Ordinea nouă a pozelor; prima e coperta din listă."""
+        self._own_spot(owner_id, spot_id)
+        have = [p["key"] for p in self.photos_of(spot_id)]
+        if sorted(keys) != sorted(have):
+            raise MarketError("Lista de poze nu se potrivește cu pozele locului.")
+        self._renumber(spot_id, keys)
+        return {"photos": self.photos_of(spot_id)}
+
+    def _renumber(self, spot_id: int, keys: list[str]):
+        for i, k in enumerate(keys):
+            self.db.execute("UPDATE spot_photos SET ord=? WHERE spot_id=? AND key=?", (i, spot_id, k))
+        self.db.commit()
+
+    def photo_data(self, key: str) -> bytes | None:
+        r = self.db.execute("SELECT p.data FROM spot_photos p JOIN spots s ON s.id=p.spot_id WHERE p.key=?", (key,)).fetchone()
+        return r["data"] if r else None
+
     def spot_view(self, spot_id: int, viewer: int | None = None, now: float | None = None) -> dict:
         s = self._spot(spot_id)
         now = now or time.time()
@@ -464,6 +575,7 @@ class Market:
                 "address": s["address"] if full else self._area(s["address"]),
                 "access_notes": s["access_notes"] if full else None,
                 "windows": self.windows_of(spot_id),
+                "photos": self.photos_of(spot_id),
                 "host": {k: owner[k] for k in ("id", "name", "host_score", "host_rating", "host_rating_n", "hosted", "verified", "member_since")},
                 "mine": viewer == s["owner_id"]}
 

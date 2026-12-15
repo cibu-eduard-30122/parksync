@@ -139,3 +139,57 @@ def test_subscription_over_http(client):
     assert client.get("/api/subscriptions", headers=hg).json()["as_host"][0]["plate"] == "CJ10NAV"
     c = client.post(f"/api/subscriptions/{s.json()['id']}/cancel", headers=h).json()
     assert c["status"] == "cancelled" and c["days_left"] >= 16
+
+
+def _jpeg(w: int = 640, h: int = 480, gps: bool = True, trailer: bytes = b"") -> bytes:
+    """Un JPEG sintetic (structura segmentelor, nu pixeli reali): APP0, EXIF cu GPS, comentariu, SOF0, SOS, EOI."""
+    seg = lambda m, body: b"\xff" + bytes([m]) + (len(body) + 2).to_bytes(2, "big") + body  # noqa: E731
+    exif = b"Exif\x00\x00MM\x00*GPSLatitude=46.770439,GPSLongitude=23.591423"
+    sof = b"\x08" + h.to_bytes(2, "big") + w.to_bytes(2, "big") + b"\x03\x01\x22\x00\x02\x11\x01\x03\x11\x01"
+    return (b"\xff\xd8" + seg(0xE0, b"JFIF\x00\x01\x01\x00\x00\x01\x00\x01\x00\x00")
+            + (seg(0xE1, exif) if gps else b"") + seg(0xFE, b"telefonul lui Ion") + seg(0xDB, b"\x00" + bytes(64))
+            + seg(0xC0, sof) + seg(0xDA, b"\x03\x01\x00\x02\x11\x03\x11\x00\x3f\x00")
+            + b"\x12\xff\x00\x34\xff\xd0\x56" + b"\xff\xd9" + trailer)
+
+
+def test_spot_photos_upload_order_delete_and_privacy(client):
+    import base64
+    r = client.post("/api/auth/register", json={"name": "Foto Gazdă", "email": f"f-{secrets.token_hex(4)}@test.local",
+                                                "password": secrets.token_urlsafe(12)})
+    h = bearer(r.json()["token"])
+    body = {"title": "Garaj cu poze", "address": "Str. Horea 5", "lat": 46.7740, "lon": 23.5870, "kind": "garaj", "price": 4,
+            "windows": [{"days": list(range(7)), "start": "00:00", "end": "23:59"}]}
+    sid = client.post("/api/spots", headers=h, json=body).json()["id"]
+    b64 = lambda b: base64.b64encode(b).decode()  # noqa: E731
+
+    up = client.post(f"/api/spots/{sid}/photos", headers=h, json={"data": "data:image/jpeg;base64," + b64(_jpeg(trailer=b"VIDEO-GPS"))})
+    assert up.status_code == 200, up.text
+    first = up.json()["photos"][0]
+    assert (first["w"], first["h"]) == (640, 480)
+    img = client.get(first["url"])
+    assert img.status_code == 200 and img.headers["content-type"] == "image/jpeg" and "immutable" in img.headers["cache-control"]
+    # metadatele care ar da adresa exactă nu ajung la public; pixelii (SOS) rămân intacți
+    assert b"GPS" not in img.content and b"Ion" not in img.content and b"VIDEO" not in img.content
+    assert img.content.startswith(b"\xff\xd8") and img.content.endswith(b"\x12\xff\x00\x34\xff\xd0\x56\xff\xd9")
+
+    second = client.post(f"/api/spots/{sid}/photos", headers=h, json={"data": b64(_jpeg(gps=False))}).json()["photos"][1]
+    # alt cont nu poate adăuga/șterge, iar fișierele greșite sunt refuzate cu un mesaj clar
+    other = bearer(client.post("/api/auth/demo").json()["token"])
+    assert client.post(f"/api/spots/{sid}/photos", headers=other, json={"data": b64(_jpeg())}).status_code == 403
+    assert client.delete(f"/api/spots/{sid}/photos/{first['key']}", headers=other).status_code == 403
+    assert "JPEG" in client.post(f"/api/spots/{sid}/photos", headers=h, json={"data": b64(b"\x89PNG....")}).json()["error"]
+    assert "mică" in client.post(f"/api/spots/{sid}/photos", headers=h, json={"data": b64(_jpeg(200, 150))}).json()["error"]
+    assert client.post(f"/api/spots/{sid}/photos", headers=h, json={"data": "nu e base64!"}).status_code == 400
+
+    # ordinea: a doua devine coperta, inclusiv în rezultatele căutării
+    order = client.put(f"/api/spots/{sid}/photos", headers=h, json={"keys": [second["key"], first["key"]]}).json()["photos"]
+    assert [p["key"] for p in order] == [second["key"], first["key"]]
+    v = client.get(f"/api/spots/{sid}").json()
+    assert [p["key"] for p in v["photos"]] == [second["key"], first["key"]]
+    m = client.post("/api/match", json={"lat": 46.7740, "lon": 23.5870, "duration_min": 60}).json()
+    mine = [o for o in m["options"] if o["type"] == "private" and o["id"] == sid]
+    assert mine and mine[0]["photo"] == second["url"]
+
+    left = client.delete(f"/api/spots/{sid}/photos/{second['key']}", headers=h).json()["photos"]
+    assert [p["key"] for p in left] == [first["key"]]
+    assert client.get(second["url"]).status_code == 404

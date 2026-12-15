@@ -1,11 +1,15 @@
 // Rânduri reutilizate pe mai multe ecrane: o potrivire, o rezervare, o gazdă.
 import { Ionicons } from '@expo/vector-icons';
-import { StyleSheet, Text, View } from 'react-native';
+import { Image, StyleSheet, Text, View } from 'react-native';
 
-import type { Booking, HostCard, MatchOption } from '@/lib/api';
+import { photoUrl, type Booking, type HostCard, type MatchOption } from '@/lib/api';
 import { lei, duration, interval, KIND_LABEL } from '@/lib/format';
-import { c, font, lift, r, sp } from '@/lib/theme';
+import { useParkSync } from '@/lib/store';
+import { c, font, lift, r, sp, KIND_DEEP } from '@/lib/theme';
 
+import { LinearGradient } from 'expo-linear-gradient';
+
+import { SpotCover } from './SpotCover';
 import { Avatar, Press, T, Tag, type Tone } from './ui';
 
 export function priceText(o: MatchOption): string {
@@ -64,6 +68,70 @@ export function OptionCard({ opt, onPress }: { opt: MatchOption; onPress: () => 
       <View style={{ flexDirection: 'row', alignItems: 'flex-end', justifyContent: 'space-between' }}>
         <Text style={s.figure}>{opt.walk_min} min <Text style={s.figureUnit}>pe jos</Text></Text>
         <T v="strong">{priceText(opt)}</T>
+      </View>
+    </Press>
+  );
+}
+
+/**
+ * Cardul de anunț: sus, locul real pe hartă (în perspectivă, cu clădiri 3D) și peste el, pe un gradient
+ * bleumarin, prețul total și cât mergi pe jos; jos, titlul și faptele. Când gazdele vor avea poze,
+ * fotografia ia locul hărții.
+ */
+export function ListingCard({ opt, onPress, width, active, cover = 150 }: { opt: MatchOption; onPress: () => void; width?: number; active?: boolean; cover?: number }) {
+  const isPrivate = opt.type === 'private';
+  // coperta: locul văzut de sus, în culoarea tipului său (aceeași ca acul de pe hartă și filtrul)
+  const { baseUrl } = useParkSync();
+  const deep = KIND_DEEP[isPrivate ? opt.kind ?? '' : 'public'] ?? KIND_DEEP.bloc;
+  const rating = opt.host?.rating;
+  // tipul locului nu se repetă în subtitlu dacă titlul îl spune deja („Curte în Centru” / „Curte. Gazdă: ...”)
+  const kindLabel = isPrivate ? KIND_LABEL[opt.kind ?? ''] ?? 'Loc privat' : null;
+  const titleSaysKind = kindLabel ? opt.title.toLowerCase().includes(kindLabel.toLowerCase()) : false;
+  const facts = [
+    isPrivate ? (titleSaysKind ? null : kindLabel) : opt.free === 1 ? 'un loc liber' : `${opt.free ?? 0} locuri libere`,
+    opt.covered ? 'acoperit' : null,
+    opt.ev ? 'încărcare EV' : null,
+  ].filter(Boolean).join(', ');
+  return (
+    <Press onPress={onPress} label={opt.title} scaleTo={0.985} outerStyle={width ? { width } : null} style={[s.listing, active && s.listingActive]}>
+      <View style={{ height: cover }}>
+        {opt.photo ? (
+          <Image source={{ uri: photoUrl(baseUrl, opt.photo) }} style={StyleSheet.absoluteFill} resizeMode="cover" accessibilityIgnoresInvertColors />
+        ) : (
+          <SpotCover color={deep} seed={Number(String(opt.id).replace(/\D/g, '')) || 0} covered={opt.covered} ev={opt.ev}
+            free={isPrivate ? 1 : opt.free ?? 0} style={StyleSheet.absoluteFill} />
+        )}
+        {/* pe poze (cu luminozitate oarecare) umbra e mai puternică, ca prețul alb să rămână lizibil */}
+        <LinearGradient colors={['rgba(0,0,0,0)', opt.photo ? 'rgba(0,0,0,0.58)' : 'rgba(0,0,0,0.28)']} locations={[opt.photo ? 0.3 : 0.55, 1]} style={s.shade} />
+        <View style={s.coverTop}>
+          <View style={s.glassTag}>
+            <View style={[s.liveDot, { backgroundColor: isPrivate ? c.time : c.ok }]} />
+            <Text style={s.glassText}>{isPrivate ? 'Loc garantat' : 'Parcare publică'}</Text>
+          </View>
+          {opt.subs ? <View style={s.glassTag}><Text style={s.glassText}>Abonament</Text></View> : null}
+        </View>
+        <View style={s.coverBottom}>
+          <View>
+            <Text style={s.coverPrice}>{priceText(opt)}</Text>
+            <Text style={s.coverSub}>{opt.price_total ? 'total, cu taxe' : 'fără plată'}</Text>
+          </View>
+          <View style={{ alignItems: 'flex-end' }}>
+            <Text style={s.coverWalk}>{opt.walk_min} min</Text>
+            <Text style={s.coverSub}>pe jos</Text>
+          </View>
+        </View>
+      </View>
+      <View style={{ paddingHorizontal: sp(3.5), paddingVertical: sp(3), gap: 3 }}>
+        <View style={{ flexDirection: 'row', alignItems: 'center', gap: sp(2) }}>
+          <T v="h" numberOfLines={1} style={{ flex: 1 }}>{opt.title}</T>
+          {rating ? (
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 3 }}>
+              <Ionicons name="star" size={13} color={c.text} />
+              <T v="strong" style={{ fontSize: 14 }}>{rating.toFixed(1).replace('.', ',')}</T>
+            </View>
+          ) : null}
+        </View>
+        <T v="sub" numberOfLines={1}>{isPrivate && opt.host ? [facts && `${facts[0].toUpperCase()}${facts.slice(1)}`, `Gazdă: ${opt.host.name}`].filter(Boolean).join('. ') : facts}</T>
       </View>
     </Press>
   );
@@ -128,7 +196,7 @@ export function HostRow({ host, kind }: { host: HostCard; kind?: string }) {
         {verified ? (
           <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}>
             <Ionicons name="shield-checkmark" size={13} color={c.ok} />
-            <T v="sub" color={c.ok}>{verified === 3 ? 'Cont verificat complet' : `${verified} din 3 verificări`}</T>
+            <T v="sub" color={c.okText}>{verified === 3 ? 'Cont verificat complet' : `${verified} din 3 verificări`}</T>
           </View>
         ) : null}
       </View>
@@ -149,4 +217,15 @@ const s = StyleSheet.create({
   figureUnit: { fontFamily: font.body, fontSize: 13.5, color: c.sub },
   mini: { backgroundColor: c.surface, borderRadius: r.l, padding: sp(3.5), gap: 6, borderWidth: 1, borderColor: c.line, ...lift(1) },
   kindDot: { width: 8, height: 8, borderRadius: 4 },
+  listing: { backgroundColor: c.surface, borderRadius: 20, overflow: 'hidden', borderWidth: 1, borderColor: c.cardLine },
+  listingActive: { borderColor: c.brand, borderWidth: 1.5 },
+  shade: { position: 'absolute', left: 0, right: 0, bottom: 0, height: 120 },
+  coverTop: { position: 'absolute', left: sp(2.5), top: sp(2.5), flexDirection: 'row', gap: 6 },
+  glassTag: { flexDirection: 'row', alignItems: 'center', gap: 5, backgroundColor: 'rgba(255,255,255,.88)', borderRadius: 999, paddingHorizontal: 9, paddingVertical: 4 },
+  glassText: { fontFamily: font.semi, fontSize: 12, color: c.text },
+  liveDot: { width: 7, height: 7, borderRadius: 4 },
+  coverBottom: { position: 'absolute', left: sp(3.5), right: sp(3.5), bottom: sp(2.5), flexDirection: 'row', alignItems: 'flex-end', justifyContent: 'space-between' },
+  coverPrice: { fontFamily: font.num, fontSize: 26, lineHeight: 28, color: '#FFFFFF', fontVariant: ['tabular-nums'] },
+  coverWalk: { fontFamily: font.num, fontSize: 20, lineHeight: 22, color: '#FFFFFF', fontVariant: ['tabular-nums'] },
+  coverSub: { fontFamily: font.medium, fontSize: 12, color: 'rgba(255,255,255,.82)' },
 });

@@ -245,7 +245,11 @@ export interface Spot {
   day_cap_hours: number;
   quote?: Quote;
   reviews?: { stars: number; comment: string; ts: number; by: string }[];
+  /** Pozele încărcate de gazdă, în ordinea aleasă de ea (prima e coperta). `url` e relativ la server. */
+  photos?: Photo[];
 }
+
+export interface Photo { key: string; url: string; w: number; h: number }
 
 export interface MySpot extends Spot {
   completed: number;
@@ -317,6 +321,8 @@ export interface MatchOption {
   cap?: number;
   covered?: boolean;
   ev?: boolean;
+  /** Coperta locului privat (prima poză a gazdei), relativă la server; lipsește dacă gazda n-a pus poze. */
+  photo?: string | null;
 }
 
 export interface MatchResult {
@@ -395,7 +401,7 @@ export function wsUrl(base: string): string {
 }
 
 interface Opts {
-  method?: 'GET' | 'POST' | 'PATCH' | 'DELETE';
+  method?: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE';
   body?: unknown;
   token?: string | null;
   timeoutMs?: number;
@@ -425,6 +431,9 @@ export async function request<T>(base: string, path: string, { method = 'GET', b
     clearTimeout(timer);
   }
 }
+
+/** Adresa completă a unei poze (serverul întoarce căi relative: `/api/photos/...`). */
+export const photoUrl = (base: string, url: string) => (/^https?:/.test(url) ? url : base.replace(/\/$/, '') + url);
 
 const qs = (o: Record<string, string | number | undefined>) =>
   Object.entries(o).filter(([, v]) => v !== undefined).map(([k, v]) => `${k}=${encodeURIComponent(String(v))}`).join('&');
@@ -482,6 +491,12 @@ export const api = {
   review: (b: string, token: string, id: number, stars: number, comment: string) =>
     request<Booking>(b, `/api/bookings/${id}/review`, { method: 'POST', token, body: { stars, comment } }),
   // gazdă
+  addPhoto: (b: string, token: string, spotId: number, jpegBase64: string) =>
+    request<{ photos: Photo[] }>(b, `/api/spots/${spotId}/photos`, { method: 'POST', token, body: { data: jpegBase64 }, timeoutMs: 30000 }),
+  removePhoto: (b: string, token: string, spotId: number, key: string) =>
+    request<{ photos: Photo[] }>(b, `/api/spots/${spotId}/photos/${encodeURIComponent(key)}`, { method: 'DELETE', token }),
+  orderPhotos: (b: string, token: string, spotId: number, keys: string[]) =>
+    request<{ photos: Photo[] }>(b, `/api/spots/${spotId}/photos`, { method: 'PUT', token, body: { keys } }),
   mySpots: (b: string, token: string) => request<MySpot[]>(b, '/api/spots/mine', { token }),
   createSpot: (b: string, token: string, body: SpotInput) => request<Spot>(b, '/api/spots', { method: 'POST', token, body }),
   updateSpot: (b: string, token: string, id: number, body: Partial<SpotInput> & { active?: boolean }) =>

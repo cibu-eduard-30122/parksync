@@ -3,9 +3,10 @@ import { Ionicons } from '@expo/vector-icons';
 import * as Haptics from 'expo-haptics';
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import {
-  ActivityIndicator, Animated, Easing, Platform, Pressable, StyleSheet, Text, TextInput, View,
+  AccessibilityInfo, ActivityIndicator, Animated, Easing, Platform, Pressable, StyleSheet, Text, TextInput, View,
   type StyleProp, type TextInputProps, type TextProps, type TextStyle, type ViewStyle,
 } from 'react-native';
+import Reanimated, { Easing as REasing, useAnimatedStyle, useSharedValue, withTiming } from 'react-native-reanimated';
 import Svg, { Circle, Line } from 'react-native-svg';
 
 import { ApiError } from '@/lib/api';
@@ -40,19 +41,59 @@ export function success() {
   if (Platform.OS !== 'web') Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => undefined);
 }
 
-/** Apăsare cu răspuns fizic: elementul se strânge puțin și revine cu un arc. */
-export function Press({ children, onPress, disabled, style, outerStyle, scaleTo = 0.975, label }: {
+/** Trei mărimi de iconițe pentru toată aplicația (UI UX Pro Max: mărimi ca jetoane, nu valori la întâmplare). */
+export const ICON = { sm: 16, md: 20, lg: 24 } as const;
+
+/**
+ * Iconiță într-un pătrat rotunjit cu fundal deschis în culoarea ei, ca în Setările de pe iPhone: dă culoare și
+ * ritm listelor fără să le aglomereze. Culoarea spune ce fel de lucru e (tipul locului, timpul, energia...).
+ */
+export function IconTile({ icon, color, size = 40 }: { icon: IconName; color: string; size?: number }) {
+  return (
+    <View accessible={false} importantForAccessibility="no"
+      style={{ width: size, height: size, borderRadius: Math.round(size * 0.3), alignItems: 'center', justifyContent: 'center', backgroundColor: `${color}1F` }}>
+      <Ionicons name={icon} size={size >= 40 ? ICON.md : ICON.sm} color={color} />
+    </View>
+  );
+}
+
+/** Curba de intrare/ieșire pentru interfață: pornește repede și se așază lin, fără să depășească ținta. */
+export const EASE_OUT = Easing.bezier(0.23, 1, 0.32, 1);
+const R_EASE_OUT = REasing.bezier(0.23, 1, 0.32, 1);
+
+/** Setarea de sistem „Reduce motion” / „Elimină animațiile”: atunci renunțăm la zboruri, pulsații și arcuri. */
+export function useReducedMotion(): boolean {
+  const [on, setOn] = useState(false);
+  useEffect(() => {
+    let alive = true;
+    AccessibilityInfo.isReduceMotionEnabled().then((v) => alive && setOn(v), () => undefined);
+    const sub = AccessibilityInfo.addEventListener('reduceMotionChanged', setOn);
+    return () => {
+      alive = false;
+      sub.remove();
+    };
+  }, []);
+  return on;
+}
+
+/** Apăsare cu răspuns fizic: elementul se strânge puțin și revine. */
+export function Press({ children, onPress, disabled, style, outerStyle, scaleTo = 0.975, label, hitSlop }: {
   children: ReactNode; onPress?: () => void; disabled?: boolean; style?: StyleProp<ViewStyle>;
   /** Stilul de așezare (flex, lățime) al zonei apăsabile; `style` e aspectul conținutului. */
   outerStyle?: StyleProp<ViewStyle>; scaleTo?: number; label?: string;
+  /** Zonă de atingere în plus în jurul controalelor mici (ținta minimă e 44 pt). */
+  hitSlop?: number;
 }) {
-  const [scale] = useState(() => new Animated.Value(1));
-  const to = (v: number) => Animated.spring(scale, { toValue: v, useNativeDriver: true, speed: 30, bounciness: 4 }).start();
+  // răspuns la atingere: scurt (120 ms), cu ieșire lină și fără arc; pe firul interfeței (Reanimated), ca tot ce atinge degetul
+  const scale = useSharedValue(1);
+  const pressed = useAnimatedStyle(() => ({ transform: [{ scale: scale.get() }] }));
+  const to = (v: number) => scale.set(withTiming(v, { duration: 120, easing: R_EASE_OUT }));
   return (
     <Pressable
       accessibilityRole="button"
       accessibilityLabel={label}
       disabled={disabled}
+      hitSlop={hitSlop}
       style={outerStyle}
       onPressIn={() => to(scaleTo)}
       onPressOut={() => to(1)}
@@ -60,7 +101,7 @@ export function Press({ children, onPress, disabled, style, outerStyle, scaleTo 
         tap();
         onPress?.();
       }}>
-      <Animated.View style={[style, { transform: [{ scale }] }, disabled ? { opacity: 0.4 } : null]}>{children}</Animated.View>
+      <Reanimated.View style={[style, pressed, disabled ? { opacity: 0.4 } : null]}>{children}</Reanimated.View>
     </Pressable>
   );
 }
@@ -74,7 +115,7 @@ export function FadeIn({ children, style }: { children: ReactNode; delay?: numbe
 export function Rise({ children, style }: { children: ReactNode; style?: StyleProp<ViewStyle> }) {
   const [a] = useState(() => new Animated.Value(0));
   useEffect(() => {
-    Animated.timing(a, { toValue: 1, duration: 520, easing: Easing.out(Easing.cubic), useNativeDriver: true }).start();
+    Animated.timing(a, { toValue: 1, duration: 300, easing: EASE_OUT, useNativeDriver: Platform.OS !== 'web' }).start();
   }, [a]);
   return (
     <Animated.View style={[style, { opacity: a, transform: [{ translateY: a.interpolate({ inputRange: [0, 1], outputRange: [36, 0] }) }] }]}>
@@ -88,7 +129,7 @@ export function Button({ label, onPress, kind = 'primary', icon, loading, disabl
   label: string; onPress?: () => void; kind?: 'primary' | 'secondary' | 'ghost' | 'danger' | 'time'; icon?: IconName;
   loading?: boolean; disabled?: boolean; style?: StyleProp<ViewStyle>; small?: boolean;
 }) {
-  const fg = kind === 'primary' ? c.onInk : kind === 'danger' ? c.bad : kind === 'time' ? c.onTime : c.text;
+  const fg = kind === 'primary' ? c.onInk : kind === 'danger' ? c.badText : kind === 'time' ? c.onTime : c.text;
   return (
     <Press onPress={onPress} disabled={disabled || loading} label={label} outerStyle={style}
       style={[s.btn, small && s.btnSmall, kind === 'primary' && { backgroundColor: c.ink }, kind === 'secondary' && { backgroundColor: c.sunken },
@@ -162,8 +203,8 @@ export function Group({ children, style }: { children: ReactNode; style?: StyleP
 
 export type Tone = 'muted' | 'brand' | 'ok' | 'warn' | 'bad' | 'time';
 const TONES: Record<Tone, [string, string]> = {
-  muted: [c.sunken, c.sub], brand: [c.brandTint, c.brandText], ok: [c.okTint, c.ok], warn: [c.warnTint, c.warn],
-  bad: [c.badTint, c.bad], time: [c.time, c.onTime],
+  muted: [c.sunken, c.sub], brand: [c.brandTint, c.brandText], ok: [c.okTint, c.okText], warn: [c.warnTint, c.warnText],
+  bad: [c.badTint, c.badText], time: [c.time, c.onTime],
 };
 
 export function Tag({ label, tone = 'muted', icon }: { label: string; tone?: Tone; icon?: IconName }) {
@@ -186,7 +227,7 @@ export function Row({ k, v, vColor }: { k: string; v: string; vColor?: string })
 }
 
 export function Notice({ text, tone = 'bad', icon }: { text: string; tone?: 'bad' | 'warn' | 'info'; icon?: IconName }) {
-  const fg = tone === 'bad' ? c.bad : tone === 'warn' ? c.warn : c.brandText;
+  const fg = tone === 'bad' ? c.badText : tone === 'warn' ? c.warnText : c.brandText;
   const bg = tone === 'bad' ? c.badTint : tone === 'warn' ? c.warnTint : c.brandTint;
   return (
     <View style={[s.notice, { backgroundColor: bg }]}>
@@ -285,7 +326,7 @@ export function Field({ label, hint, error, style, ...rest }: TextInputProps & {
         }}
         style={[s.input, WEB_NO_OUTLINE, focus && { borderColor: c.brand }, error ? { borderColor: c.bad } : null, style]}
       />
-      {error ? <T v="sub" color={c.bad}>{error}</T> : hint ? <T v="sub">{hint}</T> : null}
+      {error ? <T v="sub" color={c.badText}>{error}</T> : hint ? <T v="sub">{hint}</T> : null}
     </View>
   );
 }

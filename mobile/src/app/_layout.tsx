@@ -9,8 +9,10 @@ import { useFonts } from 'expo-font';
 import { Stack } from 'expo-router';
 import { StatusBar } from 'expo-status-bar';
 import { View } from 'react-native';
+import { GestureHandlerRootView } from 'react-native-gesture-handler';
 
 import { ReminderSync } from '@/components/ReminderSync';
+import { Splash } from '@/components/Splash';
 import { ParkSyncProvider } from '@/lib/store';
 import { c, font } from '@/lib/theme';
 
@@ -21,6 +23,7 @@ export default function RootLayout() {
   });
   if (!loaded) return <View style={{ flex: 1, backgroundColor: c.bg }} />;
   return (
+    <GestureHandlerRootView style={{ flex: 1 }}>
     <ParkSyncProvider>
       <ReminderSync />
       <StatusBar style="dark" />
@@ -44,7 +47,10 @@ export default function RootLayout() {
         <Stack.Screen name="host/spot" options={{ title: 'Locul tău' }} />
         <Stack.Screen name="wallet" options={{ title: 'Sold și câștiguri' }} />
         <Stack.Screen name="payments" options={{ title: 'Plăți' }} />
+        <Stack.Screen name="brand" options={{ title: 'Semn și pornire' }} />
       </Stack>
+      <Splash />
     </ParkSyncProvider>
+    </GestureHandlerRootView>
   );
 }

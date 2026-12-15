@@ -5,12 +5,13 @@ import { useCallback, useEffect, useState } from 'react';
 import { Linking, ScrollView, StyleSheet, Switch, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
-import { Avatar, Button, Card, errorText, FadeIn, Field, Notice, Press, Row, ScoreRing, success, T, Tag } from '@/components/ui';
+import { Avatar, Button, Card, errorText, FadeIn, Field, IconTile, Notice, Press, Row, ScoreRing, Segmented, success, T, Tag, type IconName } from '@/components/ui';
 import { api, defaultBaseUrl, type User } from '@/lib/api';
 import { lei, minutes } from '@/lib/format';
+import { setMood, useMoodChoice, type Mood } from '@/lib/mood';
 import { LEAD_MIN, remindersEnabled, remindersSupported, setRemindersEnabled, syncReminders } from '@/lib/reminders';
 import { useParkSync } from '@/lib/store';
-import { c, scoreColor, sp } from '@/lib/theme';
+import { c, KIND_COLOR, scoreColor, sp } from '@/lib/theme';
 
 export default function ProfileScreen() {
   const router = useRouter();
@@ -25,13 +26,19 @@ export default function ProfileScreen() {
         <T v="display">Profil</T>
         {user ? <ModeCard /> : null}
         {user ? <Account user={user} /> : (
-          <Card style={{ gap: sp(3) }}>
-            <T v="h">Nu ești autentificat</T>
-            <T v="sub">Poți vedea harta și parcările publice. Pentru locuri private ai nevoie de cont, ca gazdele să știe cine le folosește locul.</T>
+          <Card style={{ gap: sp(4) }}>
+            <View style={{ gap: sp(1) }}>
+              <T v="h">Intră în cont</T>
+              <T v="sub">Harta și parcările publice merg și fără cont. Cu un cont ai în plus:</T>
+            </View>
+            <Perk icon="shield-checkmark" color={c.brand} title="Locuri private garantate" text="Rezervi în curți, garaje și parcări de firmă." />
+            <Perk icon="time" color={c.amber} title="Plătești doar cât stai" text="Prețul total îl vezi înainte să rezervi." />
+            <Perk icon="key" color={KIND_COLOR.curte} title="Câștigi din locul tău gol" text="Îl pui pe hartă în câteva minute." />
             <Button label="Intră în cont sau creează unul" onPress={() => router.push('/auth')} />
           </Card>
         )}
         {user && remindersSupported ? <Reminders /> : null}
+        <MapMood />
         <Server key={user?.id ?? 0} />
         <T v="sub" style={{ textAlign: 'center' }}>
           ParkSync, proiect la Rețele de Calculatoare, UTCN.{'\n'}Ocuparea parcărilor publice e simulată. Date hartă © OpenStreetMap.
@@ -184,6 +191,21 @@ function Reminders() {
   );
 }
 
+/** Harta de noapte: implicit automat, după oră (19:00–07:00); aici se poate fixa zi sau noapte. */
+function MapMood() {
+  const choice = useMoodChoice();
+  return (
+    <Card style={{ gap: sp(3) }}>
+      <View style={{ gap: 2 }}>
+        <T v="h">Harta de noapte</T>
+        <T v="sub">Automat, harta se întunecă între 19:00 și 07:00, ca să nu te orbească la volan.</T>
+      </View>
+      <Segmented<'auto' | Mood> value={choice ?? 'auto'} onChange={(v) => setMood(v === 'auto' ? null : v)}
+        options={[{ value: 'auto', label: 'Automat' }, { value: 'day', label: 'Zi' }, { value: 'night', label: 'Noapte' }]} />
+    </Card>
+  );
+}
+
 /** Comutatorul dintre cele două interfețe, ca „Treci la găzduire” de la Airbnb. */
 function ModeCard() {
   const router = useRouter();
@@ -223,7 +245,10 @@ function Server() {
   return (
     <Card style={{ gap: sp(3) }}>
       <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }}>
-        <T v="h">Server</T>
+        <View style={{ flexDirection: 'row', alignItems: 'center', gap: sp(3) }}>
+          <IconTile icon="server" color={c.sub} size={36} />
+          <T v="h">Server</T>
+        </View>
         <Tag label={conn === 'online' ? 'Conectat' : conn === 'offline' ? 'Deconectat' : 'Se conectează'} tone={conn === 'online' ? 'ok' : conn === 'offline' ? 'bad' : 'warn'} />
       </View>
       <Field label="Adresa backend-ului" value={url} onChangeText={setUrl} autoCapitalize="none" autoCorrect={false} keyboardType="url"
@@ -245,3 +270,16 @@ const s = StyleSheet.create({
   mode: { flexDirection: 'row', alignItems: 'center', gap: sp(3), backgroundColor: c.ink, borderRadius: 18, padding: sp(4) },
   modeIcon: { width: 40, height: 40, borderRadius: 20, alignItems: 'center', justifyContent: 'center', backgroundColor: 'rgba(255,255,255,0.14)' },
 });
+
+/** Un avantaj al contului: iconiță colorată, titlu și o frază. */
+function Perk({ icon, color, title, text }: { icon: IconName; color: string; title: string; text: string }) {
+  return (
+    <View style={{ flexDirection: 'row', alignItems: 'center', gap: sp(3) }}>
+      <IconTile icon={icon} color={color} />
+      <View style={{ flex: 1, gap: 1 }}>
+        <T v="strong">{title}</T>
+        <T v="sub">{text}</T>
+      </View>
+    </View>
+  );
+}

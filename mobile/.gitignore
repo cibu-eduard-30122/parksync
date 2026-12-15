@@ -40,3 +40,5 @@ yarn-error.*
 /ios
 /android
 dist-check/
+dist-web/
+public/maplibre-gl-worker.mjs

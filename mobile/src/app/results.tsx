@@ -14,7 +14,7 @@ import { c, sp } from '@/lib/theme';
 export default function ResultsScreen() {
   const router = useRouter();
   const map = useRef<MapHandle>(null);
-  const p = useLocalSearchParams<{ name: string; lat: string; lon: string; when: string; dur: string; prio: string; cov: string; ev: string }>();
+  const p = useLocalSearchParams<{ name: string; lat: string; lon: string; when: string; dur: string; prio: string; cov: string; ev: string; kind?: string }>();
   const { baseUrl, token, user } = useParkSync();
   const lat = Number(p.lat), lon = Number(p.lon), dur = Number(p.dur) || 120;
   const [startTs] = useState(() => Date.now() / 1000 + (Number(p.when) || 0) * 60);
@@ -24,7 +24,8 @@ export default function ResultsScreen() {
     () => api.match(baseUrl, token, { lat, lon, start_ts: startTs, duration_min: dur, priority: Number(p.prio) || 0.5, max_walk_min: 15, covered: p.cov === '1', ev: p.ev === '1' }),
     [baseUrl, token, lat, lon, startTs, dur, p.prio, p.cov, p.ev],
   );
-  const options = useMemo(() => res.data?.options ?? [], [res.data]);
+  // din ecranul principal se poate căuta direct un tip de loc (curte, garaj, teren...)
+  const options = useMemo(() => (res.data?.options ?? []).filter((o) => !p.kind || o.kind === p.kind), [res.data, p.kind]);
   const key = (o: MatchOption) => `${o.type}:${o.id}`;
   const start = res.data?.start_ts ?? startTs;
 

@@ -98,7 +98,7 @@ export default function PaymentsScreen() {
             <View key={p.id} style={[s.item, i > 0 && { borderTopWidth: 1, borderTopColor: c.line }]}>
               <View style={{ flex: 1, gap: 2 }}>
                 <T v="strong">{p.purpose[0].toUpperCase() + p.purpose.slice(1)}</T>
-                <T v="sub">{dayLabel(p.ts)}, {hhmm(p.ts)}{p.method ? ` · ${p.method}` : ''}</T>
+                <T v="sub">{dayLabel(p.ts)}, {hhmm(p.ts)}{p.method ? `, ${p.method}` : ''}</T>
               </View>
               <View style={{ alignItems: 'flex-end', gap: 4 }}>
                 <T v="h" style={{ fontVariant: ['tabular-nums'] }}>{lei(p.captured || p.authorized)}</T>
