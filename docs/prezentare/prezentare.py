@@ -1,11 +1,15 @@
 """Prezentarea ParkSync: construită cu python-pptx, apoi animată în PowerPoint (COM): tranziții Morph între slide-uri,
-animații de intrare pe fiecare element, agendă cu link-uri. Rulare (Windows + PowerPoint):
+animații de intrare pe fiecare element, agendă cu link-uri. Rulare (Windows + PowerPoint, cu fonturile Barlow instalate
+prin instaleaza_fonturi.ps1):
 
     python docs/prezentare/prezentare.py
 
-Ieșire: docs/prezentare/ParkSync_prezentare.pptx și previzualizări în docs/prezentare/preview/.
+Ieșire: docs/prezentare/ParkSync_prezentare.pptx (cu fonturile încorporate) și previzualizări în docs/prezentare/preview/.
 Convenții: o formă numită „A<ordine>_<efect>_...” primește o animație de intrare; aceeași ordine = pornesc împreună.
-Formele „!!orbit” și „!!sat” au același nume pe toate slide-urile, deci Morph le mișcă de la un slide la altul.
+
+Aspectul vine din aplicație: fonturile Barlow, albastrul #2B47F5, galbenul senzorului, semnul cu locurile de parcare.
+Imaginile din art/: harta 3D de noapte a Clujului (MapLibre + OpenFreeMap, cu parcările din backend), radarul randat
+din componenta Radar de la React Bits și capturi din aplicația web (vezi art/README.md).
 """
 import pathlib
 import re
@@ -18,20 +22,23 @@ from pptx.enum.chart import XL_CHART_TYPE, XL_LABEL_POSITION, XL_LEGEND_POSITION
 from pptx.enum.shapes import MSO_CONNECTOR, MSO_SHAPE
 from pptx.enum.text import MSO_ANCHOR, PP_ALIGN
 from pptx.oxml.ns import qn
-from pptx.util import Emu, Inches, Pt
+from pptx.util import Inches, Pt
 
 HERE = pathlib.Path(__file__).resolve().parent
-SHOTS = HERE / "shots"
+ART = HERE / "art"
 OUT = HERE / "ParkSync_prezentare.pptx"
+TMP = HERE / "ParkSync_prezentare.tmp.pptx"
 PREVIEW = HERE / "preview"
 
 W, H = 13.333, 7.5
-FONT, FONT_B = "Segoe UI", "Segoe UI Semibold"
-INK, NAVY, NAVY2 = "0A1433", "0C1E52", "1B2D66"
-BG, WHITE, TINT, LINE = "F4F6FA", "FFFFFF", "E6EBF7", "DFE4EE"
-TEXT, SUB, FAINT = "0B1533", "55607A", "8A93A8"
-AMBER, GREEN, RED = "FFB81C", "0E9F6E", "D92D20"
-ON_DARK, ON_DARK2 = "FFFFFF", "AEB9D6"
+# familie, bold: așa le vede Windows după instalare (Semi Condensed și Condensed există doar în greutatea Bold)
+FACES = {"body": ("Barlow", False), "medium": ("Barlow Medium", False), "semi": ("Barlow SemiBold", False),
+         "head": ("Barlow Semi Condensed", True), "num": ("Barlow Condensed", True)}
+INK, BLUE, BLUE_D, BLUE_T = "081229", "2B47F5", "1F35C4", "EEF1FE"
+YEL, MINT, GREEN, RED = "FFC21A", "7FE3B8", "067A48", "D92D20"
+WHITE, TEXT, SUB, FAINT, LINE = "FFFFFF", "0B1533", "4A5572", "8A93A8", "DDE2EF"
+ON_DARK, ON_DARK2, ON_DARK3 = "FFFFFF", "C9D4F2", "8D9AC2"
+ON_BLUE = "DCE2FF"
 
 
 def rgb(h):
@@ -45,20 +52,20 @@ SLIDES = {}
 
 
 # ------------------------------------------------------------------ primitive
-def slide(key, dark=False, notes=""):
+def slide(key, bg=WHITE, notes=""):
     s = prs.slides.add_slide(BLANK)
-    bg = s.background.fill
-    bg.solid()
-    bg.fore_color.rgb = rgb(INK if dark else BG)
-    s.dark = dark
+    fill = s.background.fill
+    fill.solid()
+    fill.fore_color.rgb = rgb(bg)
+    s.dark = bg != WHITE
     SLIDES[key] = s
     if notes:
         s.notes_slide.notes_text_frame.text = notes
     return s
 
 
-def text(s, x, y, w, h, content, size=16, color=None, bold=False, align=PP_ALIGN.LEFT, name=None, font=None,
-         anchor=MSO_ANCHOR.TOP, spacing=None, italic=False):
+def text(s, x, y, w, h, content, size=16, color=None, face="body", bold=False, align=PP_ALIGN.LEFT, name=None,
+         anchor=MSO_ANCHOR.TOP, spacing=None, line=None):
     """content: str sau listă de paragrafe; un paragraf = str sau listă de (text, {opțiuni}) pentru run-uri."""
     tb = s.shapes.add_textbox(Inches(x), Inches(y), Inches(w), Inches(h))
     if name:
@@ -74,16 +81,17 @@ def text(s, x, y, w, h, content, size=16, color=None, bold=False, align=PP_ALIGN
         para.alignment = align
         if spacing:
             para.space_after = Pt(spacing)
+        if line:
+            para.line_spacing = line
         runs = p if isinstance(p, list) else [(p, {})]
         for t, o in runs:
             r = para.add_run()
             r.text = t
-            f = r.font
-            f.name = o.get("font", font or (FONT_B if (o.get("bold", bold)) else FONT))
-            f.size = Pt(o.get("size", size))
-            f.bold = False
-            f.italic = o.get("italic", italic)
-            f.color.rgb = rgb(o.get("color", col))
+            fam, b = FACES[o.get("face", "semi" if bold else face)]
+            r.font.name = fam
+            r.font.bold = b
+            r.font.size = Pt(o.get("size", size))
+            r.font.color.rgb = rgb(o.get("color", col))
     return tb
 
 
@@ -106,14 +114,18 @@ def box(s, x, y, w, h, fill=WHITE, line=None, radius=0.12, name=None, shape=MSO_
         if dash:
             sh.line.dash_style = 4          # MSO_LINE.DASH
     sh.shadow.inherit = False
-    sh.text_frame.margin_left = sh.text_frame.margin_right = Inches(0.12)
     return sh
 
 
-def label_in(sh, content, size=14, color=TEXT, bold=False, align=PP_ALIGN.CENTER, anchor=MSO_ANCHOR.MIDDLE):
+def dot(s, cx, cy, d, fill, name=None, line=None, lw=1.0):
+    return box(s, cx - d / 2, cy - d / 2, d, d, fill=fill, line=line, lw=lw, shape=MSO_SHAPE.OVAL, name=name)
+
+
+def label_in(sh, content, size=14, color=TEXT, face="body", align=PP_ALIGN.CENTER):
     tf = sh.text_frame
     tf.word_wrap = True
-    tf.vertical_anchor = anchor
+    tf.vertical_anchor = MSO_ANCHOR.MIDDLE
+    tf.margin_left = tf.margin_right = tf.margin_top = tf.margin_bottom = 0
     paras = content if isinstance(content, list) else [content]
     for i, p in enumerate(paras):
         para = tf.paragraphs[0] if i == 0 else tf.add_paragraph()
@@ -122,358 +134,351 @@ def label_in(sh, content, size=14, color=TEXT, bold=False, align=PP_ALIGN.CENTER
         for t, o in runs:
             r = para.add_run()
             r.text = t
-            r.font.name = FONT_B if o.get("bold", bold) else FONT
+            fam, b = FACES[o.get("face", face)]
+            r.font.name, r.font.bold = fam, b
             r.font.size = Pt(o.get("size", size))
             r.font.color.rgb = rgb(o.get("color", color))
 
 
-def arrow(s, x1, y1, x2, y2, color=NAVY, width=2.0, dash=False, name=None):
+def rule(s, x1, y1, x2, y2, color=LINE, width=1.0, dash=False, name=None):
     c = s.shapes.add_connector(MSO_CONNECTOR.STRAIGHT, Inches(x1), Inches(y1), Inches(x2), Inches(y2))
     c.line.color.rgb = rgb(color)
     c.line.width = Pt(width)
     if dash:
         c.line.dash_style = 4
-    ln = c.line._get_or_add_ln()
-    tail = ln.makeelement(qn("a:tailEnd"), {"type": "triangle", "w": "med", "len": "med"})
-    ln.append(tail)
     if name:
         c.name = name
     return c
 
 
-def picture(s, path, x, y, h=None, w=None, name=None, frame=True):
-    pic = s.shapes.add_picture(str(path), Inches(x), Inches(y), height=Inches(h) if h else None, width=Inches(w) if w else None)
+def picture(s, file, x, y, w=None, h=None, name=None):
+    pic = s.shapes.add_picture(str(ART / file), Inches(x), Inches(y), width=Inches(w) if w else None,
+                               height=Inches(h) if h else None)
     if name:
         pic.name = name
-    if frame:
-        pic.auto_shape_type = MSO_SHAPE.ROUNDED_RECTANGLE
-        try:
-            pic.adjustments[0] = 0.09
-        except AttributeError:
-            pass
-        pic.line.color.rgb = rgb(NAVY)
-        pic.line.width = Pt(5)
     return pic
 
 
-def motif(s, pos):
-    """Orbita „satelitului” (tema CubeSat): aceeași formă pe fiecare slide, în altă poziție. Morph o mișcă."""
-    ox, oy, ow, oh, sx, sy = pos
-    ring = s.shapes.add_shape(MSO_SHAPE.OVAL, Inches(ox), Inches(oy), Inches(ow), Inches(oh))
-    ring.name = "!!orbit"
-    ring.fill.background()
-    ring.line.color.rgb = rgb(NAVY2 if s.dark else LINE)
-    ring.line.width = Pt(1.5)
-    ring.shadow.inherit = False
-    sat = s.shapes.add_shape(MSO_SHAPE.OVAL, Inches(sx), Inches(sy), Inches(0.22), Inches(0.22))
-    sat.name = "!!sat"
-    sat.fill.solid()
-    sat.fill.fore_color.rgb = rgb(AMBER)
-    sat.line.fill.background()
-    sat.shadow.inherit = False
-    # orbita stă în spatele conținutului
+def backdrop(s, file, x=0, y=0, w=W, name="backdrop"):
+    """Imagine de fundal (harta, radarul), trimisă în spatele conținutului. Poate ieși din slide: se taie la proiecție."""
+    pic = picture(s, file, x, y, w=w, name=name)
     tree = s.shapes._spTree
-    for sh in (sat, ring):
-        tree.remove(sh._element)
-        tree.insert(2, sh._element)
+    tree.remove(pic._element)
+    tree.insert(2, pic._element)
+    return pic
 
 
-def header(s, kicker, title, n):
-    text(s, 0.7, 0.5, 9, 0.35, kicker.upper(), size=12, color=AMBER if s.dark else "B07A00", bold=True, name=f"A01_fade_kicker")
-    text(s, 0.7, 0.82, 10.6, 0.9, title, size=34, bold=True, name="A02_rise_title")
-    text(s, W - 1.2, H - 0.55, 0.6, 0.3, f"{n:02d}", size=11, color=ON_DARK2 if s.dark else FAINT, align=PP_ALIGN.RIGHT)
+def phone(s, file, x, y, h, name=None):
+    """Captură din aplicație, cu colțuri rotunjite și o ramă subțire, ca un telefon."""
+    pic = picture(s, file, x, y, h=h, name=name)
+    pic.auto_shape_type = MSO_SHAPE.ROUNDED_RECTANGLE
+    geom = pic._element.spPr.find(qn("a:prstGeom"))             # python-pptx nu expune ajustarea pe imagini
+    av = geom.find(qn("a:avLst"))
+    if av is None:
+        av = geom.makeelement(qn("a:avLst"), {})
+        geom.append(av)
+    av.append(av.makeelement(qn("a:gd"), {"name": "adj", "fmla": "val 12000"}))
+    pic.line.color.rgb = rgb(TEXT)
+    pic.line.width = Pt(5)
+    return pic
 
 
-def home(s):
-    """Buton spre agendă (navigare interactivă)."""
-    b = box(s, W - 1.85, 0.5, 1.15, 0.42, fill=WHITE if not s.dark else NAVY2, line=LINE if not s.dark else None, radius=0.5)
-    label_in(b, "↩  Agendă", size=11, color=SUB if not s.dark else ON_DARK2)
-    b.name = "nav_home"
-    return b
+def header(s, title, w=11.8):
+    text(s, 0.75, 0.6, w, 1.3, title, size=40, face="head", name="A02_rise_title", line=0.92)
 
 
-def stat(s, x, y, w, big, small, big_color=None, size=60, name_order=3, effect="zoom", small_color=None, align=PP_ALIGN.LEFT):
-    text(s, x, y, w, 1.1, big, size=size, bold=True, color=big_color or (AMBER if s.dark else NAVY), align=align,
-         name=f"A{name_order:02d}_{effect}_stat")
-    text(s, x, y + size / 72 * 1.18, w, 0.9, small, size=15, color=small_color or (ON_DARK2 if s.dark else SUB), align=align,
-         name=f"A{name_order:02d}_fade_statlabel")
+def footer(s, section, n):
+    """Semnul ParkSync duce înapoi la agendă; lângă el, secțiunea în care suntem."""
+    picture(s, "mark.png", 0.75, 6.9, w=0.3, name="nav_home")      # legat de agendă în build()
+    text(s, 1.17, 6.93, 5, 0.3, section, size=11, color=ON_DARK3 if s.dark else FAINT, face="medium")
+    text(s, W - 1.35, 6.93, 0.6, 0.3, str(n), size=11, color=ON_DARK3 if s.dark else FAINT, face="medium",
+         align=PP_ALIGN.RIGHT)
 
 
 def style_chart(chart, dark=False, size=12):
-    chart.font.name = FONT
+    chart.font.name = "Barlow"
     chart.font.size = Pt(size)
     chart.font.color.rgb = rgb(ON_DARK2 if dark else SUB)
 
 
-def gridlines(axis, dark=False):
-    axis.has_major_gridlines = True
-    gl = axis.major_gridlines.format.line
-    gl.color.rgb = rgb(NAVY2 if dark else LINE)
-    gl.width = Pt(0.75)
+def data_labels(plot, color, fmt, size=18):
+    plot.has_data_labels = True
+    dl = plot.data_labels
+    dl.font.name, dl.font.bold = "Barlow Condensed", True
+    dl.font.size, dl.font.color.rgb = Pt(size), rgb(color)
+    dl.number_format, dl.number_format_is_linked = fmt, False
+    return dl
 
 
 def axis_line(axis, dark=False, visible=True):
     if visible:
-        axis.format.line.color.rgb = rgb(NAVY2 if dark else LINE)
+        axis.format.line.color.rgb = rgb("2A3A6B" if dark else LINE)
     else:
         axis.format.line.fill.background()
 
 
 # ------------------------------------------------------------------ slide-uri
 def s_title():
-    s = slide("title", dark=True, notes="Ne prezentăm: echipa și tema. ParkSync e un sistem IoT pentru parcările din Cluj, "
-                                         "cu senzori ultrasonici, gateway, MQTT, backend și aplicație.")
-    motif(s, (7.2, -1.6, 8.4, 8.4, 7.75, 0.55))
-    tile = box(s, 0.75, 1.55, 0.95, 0.95, fill=AMBER, radius=0.22, name="A01_zoom_logo")
-    label_in(tile, "P", size=34, color=INK, bold=True)
-    text(s, 0.75, 0.62, 10, 0.4, "REȚELE DE CALCULATOARE  ·  INTERNET OF THINGS  ·  UTCN", size=13, color=AMBER, bold=True,
-         name="A02_fade_kicker")
-    text(s, 0.72, 2.75, 9, 1.4, "ParkSync", size=88, bold=True, name="A03_rise_title")
-    text(s, 0.75, 4.2, 7.6, 1.1, "Rețea IoT de senzori ultrasonici pentru parcările din Cluj-Napoca", size=26,
-         color=ON_DARK2, name="A04_fade_sub")
-    text(s, 0.75, 5.85, 9, 0.4, "Eduard-George Cibu   ·   Alex Goga   ·   Vlad Botanel   ·   Mihnea Dobocan", size=16,
-         name="A05_fade_team")
-    text(s, 0.75, 6.3, 9, 0.35, "Facultatea de Automatică și Calculatoare, Universitatea Tehnică din Cluj-Napoca", size=12,
-         color=ON_DARK2, name="A05_fade_univ")
-    for i, (big, small) in enumerate([("4000", "senzori"), ("22 B", "pe mesaj"), ("99,97%", "acuratețe")]):
-        y = 2.3 + i * 1.15
-        text(s, 9.6, y, 3.1, 0.65, big, size=34, bold=True, color=WHITE, align=PP_ALIGN.RIGHT, name=f"A{6 + i:02d}_rise_k{i}")
-        text(s, 9.6, y + 0.6, 3.1, 0.35, small, size=13, color=ON_DARK2, align=PP_ALIGN.RIGHT, name=f"A{6 + i:02d}_fade_k{i}l")
+    s = slide("title", bg=INK, notes="Ne prezentăm: echipa și tema. ParkSync e un sistem IoT pentru parcările din Cluj, "
+                                     "cu senzori ultrasonici, gateway, MQTT, backend și aplicație. În spate: Clujul noaptea, "
+                                     "cu parcările publice din backend-ul nostru.")
+    backdrop(s, "title_map.jpg", name="map")
+    picture(s, "mark.png", 0.75, 0.7, w=0.62, name="A01_zoom_logo")
+    text(s, 0.66, 2.3, 9, 1.8, "ParkSync", size=124, face="head", name="A02_rise_title", line=0.9)
+    text(s, 0.75, 4.15, 6.2, 1.0, "Rețea IoT de senzori ultrasonici pentru parcările din Cluj-Napoca", size=26,
+         color=ON_DARK2, name="A03_fade_sub", line=1.05)
+    text(s, 0.75, 5.9, 9, 0.4, "Eduard-George Cibu, Alex Goga, Vlad Botanel, Mihnea Dobocan", size=17, face="medium",
+         name="A04_fade_team")
+    text(s, 0.75, 6.32, 9, 0.35, "Rețele de calculatoare, Facultatea de Automatică și Calculatoare, UTCN", size=12,
+         color=ON_DARK3, name="A04_fade_univ")
+    text(s, W - 5.3, 6.98, 4.55, 0.3, "Parcările publice din Cluj, din backend-ul ParkSync. Hartă © OpenStreetMap", size=10,
+         color=ON_DARK3, align=PP_ALIGN.RIGHT)
 
 
 def s_problem():
     s = slide("problem", notes="Cluj are un singur precedent public: CityParking, 367 de locuri cu senzori. Restul orașului, "
-                               "zeci de mii de locuri, e invizibil. Asta produce trafic de căutare.")
-    motif(s, (9.4, -3.2, 6.5, 6.5, 9.75, 2.05))
-    header(s, "Problema", "Orașul nu știe unde e loc liber", 2)
-    home(s)
-    stat(s, 0.75, 2.05, 6.6, "367", "locuri cu senzori în tot Clujul (CityParking Cluj, 2020)", size=96, name_order=3)
-    stat(s, 0.75, 4.15, 6.6, "~32.400", "locuri publice estimate din OpenStreetMap", size=54, name_order=4,
-         big_color=FAINT, effect="fade")
-    text(s, 0.75, 5.95, 6.4, 0.8, [[("Restul se caută „pe ocolite”: ", {"bold": True}),
-                                    ("trafic de căutare, timp pierdut, emisii.", {})]], size=17, name="A05_fade_insight")
-    picture(s, SHOTS / "explore.png", 8.55, 1.1, h=5.6, name="A06_rise_phone")
-    text(s, 7.95, 6.82, 3.7, 0.3, "Harta ParkSync, date live", size=11, color=FAINT, align=PP_ALIGN.CENTER, name="A06_fade_cap")
+                               "zeci de mii de locuri, e invizibil: bara arată cât de puțin din oraș e acoperit. "
+                               "Asta produce trafic de căutare.")
+    header(s, "Orașul nu știe unde e loc liber", w=7.2)
+    text(s, 0.66, 1.65, 6.5, 2.0, "367", size=150, face="num", color=BLUE, name="A03_zoom_stat", line=0.85)
+    text(s, 0.75, 3.7, 6.3, 0.7, "locuri cu senzori în tot Clujul (CityParking Cluj, 2020)", size=18, color=SUB,
+         name="A03_fade_statl")
+    box(s, 0.75, 4.6, 6.3, 0.36, fill="E3E7F3", shape=MSO_SHAPE.RECTANGLE, name="A04_wipe_all")
+    box(s, 0.75, 4.6, max(6.3 * 367 / 32400, 0.07), 0.36, fill=BLUE, shape=MSO_SHAPE.RECTANGLE, name="A04_wipe_part")
+    text(s, 0.75, 5.05, 1.5, 0.3, "367", size=13, color=BLUE, face="semi", name="A04_fade_bl1")
+    text(s, 2.0, 5.05, 5.05, 0.3, "~32.400 locuri publice estimate din OpenStreetMap", size=13, color=SUB,
+         align=PP_ALIGN.RIGHT, name="A04_fade_bl2")
+    text(s, 0.75, 5.75, 6.3, 0.8, [[("Restul se caută „pe ocolite”: ", {"face": "semi"}),
+                                    ("trafic de căutare, timp pierdut, emisii.", {})]], size=18, name="A05_fade_insight")
+    phone(s, "app_night.png", 8.95, 0.7, h=5.75, name="A06_rise_phone")
+    text(s, 8.0, 6.55, 4.6, 0.3, "Harta ParkSync, date live, noaptea", size=11, color=FAINT, align=PP_ALIGN.CENTER,
+         name="A06_fade_cap")
+    footer(s, "Problema", 2)
 
 
 def s_question():
-    s = slide("question", dark=True, notes="Întrebarea experimentală, cerută de curs. Tot ce urmează măsoară răspunsul la ea.")
-    motif(s, (10.2, -3.6, 6.0, 6.0, 10.27, 0.31))
-    text(s, 0.9, 0.9, 10, 0.4, "ÎNTREBAREA EXPERIMENTALĂ", size=13, color=AMBER, bold=True, name="A01_fade_k")
-    text(s, 0.9, 1.6, 11.4, 2.6, "Cât de mult putem reduce traficul radio și consumul unui senzor ultrasonic "
-                                  "fără ca harta locurilor libere să devină mai puțin corectă?", size=36, bold=True,
-         name="A02_rise_q")
-    text(s, 0.9, 4.35, 11, 0.9, "…și cum rezistă sistemul la pierderi de pachete, pene și atacuri radio?", size=24,
-         color=AMBER, name="A03_fade_q2")
+    s = slide("question", bg=INK, notes="Întrebarea experimentală, cerută de curs. Tot ce urmează măsoară răspunsul la ea.")
+    backdrop(s, "radar_tilt_t.png", x=3.4, y=2.85, w=13.0, name="radar")
+    text(s, 0.75, 0.95, 11.6, 2.6, "Cât de mult putem reduce traficul radio și consumul unui senzor ultrasonic "
+                                   "fără ca harta locurilor libere să devină mai puțin corectă?", size=40, face="head",
+         name="A02_rise_q", line=0.95)
+    text(s, 0.75, 3.5, 10.6, 0.9, "…și cum rezistă sistemul la pierderi de pachete, pene și atacuri radio?", size=24,
+         color=YEL, name="A03_fade_q2")
     for i, t in enumerate(["trafic radio", "energie", "acuratețea hărții", "toleranță la defecte"]):
-        b = box(s, 0.9 + i * 2.75, 5.75, 2.5, 0.62, fill=NAVY2, radius=0.5, name=f"A04_zoom_chip{i}")
-        label_in(b, t, size=15, color=WHITE)
+        x = 0.75 + i * 2.75
+        dot(s, x + 0.08, 4.97, 0.16, YEL, name=f"A04_zoom_md{i}")
+        text(s, x + 0.32, 4.8, 2.4, 0.4, t, size=18, face="medium", name=f"A04_zoom_m{i}")
+    footer(s, "Întrebarea", 3)
 
 
 def s_agenda():
-    s = slide("agenda", notes="Agenda e interactivă: fiecare card duce la secțiunea lui, iar butonul Agendă de pe slide-uri "
-                              "aduce înapoi aici.")
-    motif(s, (10.6, 4.2, 5.2, 5.2, 10.85, 5.95))
-    header(s, "Agenda", "Ce vă arătăm", 4)
-    items = [("01", "Arhitectura și protocolul", "de la senzor la aplicație, cadrul de 22 B", "arch"),
-             ("02", "Senzorul ultrasonic", "energie, latență și unde îl montăm", "sensor"),
-             ("03", "Experimentul cu defecte", "4000 de senzori, atac radio, pene", "exp"),
-             ("04", "Aplicația și piața privată", "harta live, abonamente, încredere", "app")]
-    cards = []
-    for i, (n, t, d, key) in enumerate(items):
-        x = 0.75 + (i % 2) * 6.0
-        y = 2.0 + (i // 2) * 2.35
-        c = box(s, x, y, 5.6, 2.0, fill=WHITE, radius=0.1, name=f"A{3 + i:02d}_rise_card{i}")
-        text(s, x + 0.4, y + 0.35, 1.2, 0.8, n, size=40, bold=True, color=AMBER, name=f"A{3 + i:02d}_rise_n{i}")
-        text(s, x + 1.6, y + 0.42, 3.8, 0.5, t, size=21, bold=True, name=f"A{3 + i:02d}_rise_t{i}")
-        text(s, x + 1.6, y + 0.98, 3.8, 0.7, d, size=15, color=SUB, name=f"A{3 + i:02d}_rise_d{i}")
-        cards.append((c, key))
-    text(s, 0.75, 6.85, 8, 0.35, "Apăsați pe un card pentru a sări la secțiune.", size=12, color=FAINT, name="A07_fade_hint")
-    s.agenda_cards = cards
+    s = slide("agenda", bg=BLUE, notes="Agenda e interactivă: fiecare loc de parcare duce la secțiunea lui, iar semnul "
+                                       "ParkSync din colțul slide-urilor aduce înapoi aici.")
+    header(s, "Ce vă arătăm")
+    items = [("Arhitectura și protocolul", "de la senzor la aplicație, cadrul de 22 B", "arch"),
+             ("Senzorul ultrasonic", "energie, latență și unde îl montăm", "sensor"),
+             ("Experimentul cu defecte", "4000 de senzori, atac radio, pene", "exp"),
+             ("Aplicația și piața privată", "harta live, abonamente, încredere", "app")]
+    x0, bw, top, bot = 0.75, 2.95, 1.9, 6.15
+    for i in range(5):
+        rule(s, x0 + i * bw, top, x0 + i * bw, bot, color="A3B1FB", width=4, name=f"A03_fade_v{i}")
+    rule(s, x0, bot, x0 + 4 * bw, bot, color="A3B1FB", width=4, name="A03_fade_base")
+    bays = []
+    for i, (t, d, key) in enumerate(items):
+        x = x0 + i * bw
+        hit = box(s, x + 0.08, top, bw - 0.16, bot - top - 0.08, fill=BLUE, shape=MSO_SHAPE.RECTANGLE,
+                  name=f"A{4 + i:02d}_fade_hit{i}")
+        tt = text(s, x + 0.3, top + 0.35, bw - 0.6, 1.0, t, size=23, face="head", name=f"A{4 + i:02d}_rise_t{i}", line=0.95)
+        dd = text(s, x + 0.3, top + 1.4, bw - 0.6, 1.2, d, size=15, color=ON_BLUE, name=f"A{4 + i:02d}_rise_d{i}")
+        cx = x + bw / 2
+        ring = dot(s, cx, bot - 0.75, 0.5, WHITE, name=f"A{4 + i:02d}_zoom_r{i}")
+        sens = dot(s, cx, bot - 0.75, 0.32, YEL, name=f"A{4 + i:02d}_zoom_s{i}")
+        bays.append(([hit, tt, dd, ring, sens], key))
+    text(s, 0.75, 6.45, 9, 0.3, "Apăsați pe un loc ca să săriți la secțiunea lui.", size=12, color=ON_BLUE,
+         name="A08_fade_hint")
+    text(s, W - 1.35, 6.93, 0.6, 0.3, "4", size=11, color=ON_BLUE, face="medium", align=PP_ALIGN.RIGHT)
+    s.agenda_bays = bays
 
 
 def s_arch():
-    s = slide("arch", notes="Datele urcă de la senzori la aplicație. Tot lanțul e scris de noi, inclusiv brokerul MQTT, "
-                            "pe care l-am verificat cu clientul standard paho-mqtt.")
-    motif(s, (-3.0, -3.4, 6.0, 6.0, 2.62, 1.55))
-    header(s, "01 · Arhitectura", "De la senzor la aplicație, în cinci pași", 5)
-    home(s)
+    s = slide("arch", notes="Datele urcă de la senzori la aplicație, ca pe o linie de tramvai. Tot lanțul e scris de noi, "
+                            "inclusiv brokerul MQTT, pe care l-am verificat cu clientul standard paho-mqtt. Sus, ramura "
+                            "satelitară: un CubeSat descarcă datele barierelor la fiecare trecere.")
+    header(s, "De la senzor la aplicație, în cinci pași")
     nodes = [("4000 senzori", "ultrasonici"), ("Gateway", "validare, ACK"), ("Broker MQTT", "scris de la zero"),
-             ("Backend", "stație de sol"), ("Aplicație", "+ dashboard")]
-    labels = ["UDP · 22 B", "MQTT · QoS 1", "subscribe", "REST · WS"]
-    bw, gap, y = 1.95, 0.55, 2.55
+             ("Backend", "stație de sol"), ("Aplicație", "și dashboard")]
+    labels = ["UDP, 22 B", "MQTT, QoS 1", "subscribe", "REST, WebSocket"]
+    xs = [1.55 + i * 2.55 for i in range(5)]
+    ly = 3.45
+    rule(s, xs[0], ly, xs[4], ly, color=BLUE, width=10, name="A03_wipe_line")
     for i, (t, d) in enumerate(nodes):
-        x = 0.75 + i * (bw + gap)
-        dark = i == 3
-        b = box(s, x, y, bw, 1.45, fill=NAVY if dark else WHITE, line=None if dark else LINE, radius=0.14,
-                name=f"A{3 + i:02d}_wipe_node{i}")
-        label_in(b, [[(t, {"bold": True, "size": 18, "color": WHITE if dark else TEXT})],
-                     [(d, {"size": 13, "color": ON_DARK2 if dark else SUB})]])
+        x = xs[i]
+        dot(s, x, ly, 0.46, YEL if i == 3 else WHITE, line=TEXT, lw=4.5, name=f"A{3 + i:02d}_zoom_st{i}")
+        text(s, x - 1.25, 3.88, 2.5, 0.45, t, size=20, face="head", align=PP_ALIGN.CENTER, name=f"A{3 + i:02d}_rise_n{i}")
+        text(s, x - 1.25, 4.32, 2.5, 0.4, d, size=14, color=SUB, align=PP_ALIGN.CENTER, name=f"A{3 + i:02d}_rise_d{i}")
         if i < 4:
-            ax = x + bw + 0.06
-            arrow(s, ax, y + 0.72, ax + gap - 0.12, y + 0.72, name=f"A{3 + i:02d}_wipe_ar{i}")
-            text(s, ax - 0.35, y - 0.42, gap + 0.6, 0.3, labels[i], size=11, color=SUB, align=PP_ALIGN.CENTER,
-                 name=f"A{3 + i:02d}_fade_lab{i}")
-    # sub gateway: ce face; sub broker: sursa satelitară
-    gx = 0.75 + (bw + gap)
-    text(s, gx - 0.2, 4.2, bw + 0.4, 1.2, ["ACK autentificat", "deduplicare, anti-replay", "store-and-forward"], size=13,
-         color=SUB, align=PP_ALIGN.CENTER, name="A08_fade_gwnotes")
-    bx = 0.75 + 2 * (bw + gap)
-    cs = box(s, bx, 5.25, bw, 1.15, fill=TINT, radius=0.14, name="A09_rise_cubesat")
-    label_in(cs, [[("CubeSat + bariere", {"bold": True, "size": 15})], [("la trecere, la 95 min", {"size": 12, "color": SUB})]])
-    arrow(s, bx + bw / 2, 5.2, bx + bw / 2, 4.08, dash=True, color=FAINT, name="A09_fade_csar")
-    text(s, bx + bw / 2 + 0.12, 4.45, 1.9, 0.5, "fereastră de contact", size=11, color=SUB, name="A09_fade_cslab")
-    rx = 0.75 + 3 * (bw + gap)
-    tip = box(s, rx, 4.35, 2 * bw + gap, 2.05, fill=WHITE, radius=0.1, name="A10_rise_tip")
-    label_in(tip, [[("Plan de control", {"bold": True, "size": 16})],
-                   [("backend-ul înrolează senzori noi și trimite comenzi prin topicuri MQTT reținute", {"size": 13, "color": SUB})]],
-             align=PP_ALIGN.LEFT, anchor=MSO_ANCHOR.MIDDLE)
+            mid = (xs[i] + xs[i + 1]) / 2
+            text(s, mid - 1.0, 3.0, 2.0, 0.3, labels[i], size=12, color=BLUE, face="semi", align=PP_ALIGN.CENTER,
+                 name=f"A{3 + i:02d}_fade_l{i}")
+    text(s, xs[1] - 1.3, 4.9, 2.6, 1.1, ["ACK autentificat", "deduplicare, anti-replay", "store-and-forward"], size=13,
+         color=SUB, align=PP_ALIGN.CENTER, name="A08_fade_gw")
+    # ramura satelitară, deasupra liniei
+    rule(s, xs[2], 2.15, xs[2], ly - 0.25, color=FAINT, width=2.5, dash=True, name="A09_fade_br")
+    dot(s, xs[2], 1.98, 0.34, WHITE, line=FAINT, lw=3, name="A09_zoom_cs")
+    text(s, xs[2] + 0.35, 1.8, 5.4, 0.5, [[("CubeSat și bariere  ", {"face": "semi", "size": 15}),
+                                           ("la trecere, o dată la 95 min", {"size": 13, "color": SUB})]],
+         name="A09_fade_cst")
+    text(s, xs[2] + 0.15, 2.5, 2.2, 0.3, "fereastră de contact", size=11, color=FAINT, name="A09_fade_csl")
+    text(s, 8.1, 5.2, 4.5, 1.2, [[("Plan de control", {"face": "semi", "size": 16})],
+                                 [("backend-ul înrolează senzori noi și trimite comenzi prin topicuri MQTT reținute",
+                                   {"size": 13, "color": SUB})]], name="A10_rise_ctrl")
+    footer(s, "Arhitectura", 5)
 
 
 def s_frame():
     s = slide("frame", notes="Un mesaj are 22 de octeți. Același conținut în JSON are în jur de 150. Fiecare câmp are un "
                              "rol: CRC prinde erorile, HMAC respinge cadrele false, numărul de secvență blochează replay-ul.")
-    motif(s, (9.8, 4.9, 5.4, 5.4, 9.73, 7.02))
-    header(s, "01 · Protocolul", "22 de octeți în loc de 150", 6)
-    home(s)
-    fields = [("ver", 1, NAVY2), ("sensor_id", 4, NAVY), ("seq", 2, NAVY2), ("flag", 1, NAVY), ("bat", 2, NAVY2),
-              ("dist", 2, NAVY), ("timestamp", 4, NAVY2), ("CRC", 2, GREEN), ("HMAC", 4, "B07A00")]
-    x, unit, y = 0.75, 11.8 / 22, 2.25
+    header(s, "22 de octeți în loc de 150")
+    fields = [("ver", 1, BLUE_D), ("sensor_id", 4, BLUE), ("seq", 2, BLUE_D), ("flag", 1, BLUE), ("bat", 2, BLUE_D),
+              ("dist", 2, BLUE), ("timestamp", 4, BLUE_D), ("CRC", 2, GREEN), ("HMAC", 4, YEL)]
+    x, unit, y = 0.75, 11.8 / 22, 2.0
     for i, (n, b, col) in enumerate(fields):
         w = b * unit
-        seg = box(s, x + 0.02, y, w - 0.04, 0.95, fill=col, radius=0.08, name=f"A03_wipe_f{i}")
-        seg.text_frame.margin_left = seg.text_frame.margin_right = 0
-        label_in(seg, [[(n, {"bold": True, "size": 13 if b > 1 else 10, "color": WHITE})],
-                       [(f"{b} B", {"size": 11, "color": "D6DCEB"})]])
+        on = TEXT if col == YEL else WHITE
+        seg = box(s, x + 0.025, y, w - 0.05, 1.0, fill=col, radius=0.08, name=f"A03_wipe_f{i}")
+        label_in(seg, [[(n, {"face": "semi", "size": 13 if b > 1 else 10, "color": on})],
+                       [(f"{b} B", {"size": 11, "color": "5A4300" if col == YEL else "D6DCFB"})]])
         x += w
-    text(s, 0.75, 3.35, 11.8, 0.35, "cadrul binar ParkSync, la scară: 1 bloc = 1 octet", size=12, color=FAINT,
+    text(s, 0.75, 3.12, 11.8, 0.35, "cadrul binar ParkSync, la scară: un bloc de lățime = un octet", size=12, color=FAINT,
          name="A04_fade_cap")
     full = 11.8
-    text(s, 0.75, 4.05, 1.6, 0.4, "binar", size=15, bold=True, name="A05_fade_l1")
-    box(s, 2.35, 4.08, full * 22 / 150 * (full - 1.6) / full, 0.38, fill=NAVY, radius=0.5, name="A05_wipe_b1")
-    text(s, 2.35 + 1.55, 4.05, 2, 0.4, "22 B", size=15, bold=True, color=NAVY, name="A05_fade_v1")
-    text(s, 0.75, 4.65, 1.6, 0.4, "JSON", size=15, bold=True, color=FAINT, name="A06_fade_l2")
-    box(s, 2.35, 4.68, full - 1.6, 0.38, fill="C5CCDC", radius=0.5, name="A06_wipe_b2")
-    text(s, 10.25, 4.12, 2.3, 0.4, "~7× mai mic", size=20, bold=True, color="B07A00", align=PP_ALIGN.RIGHT, name="A07_zoom_x7")
-    pills = [("CRC-16", "erori de transmisie"), ("HMAC-SHA256", "cadre false"), ("Nr. secvență", "replay"),
-             ("ACK 11 B", "livrare confirmată")]
-    for i, (t, d) in enumerate(pills):
-        b = box(s, 0.75 + i * 3.0, 5.55, 2.8, 1.1, fill=WHITE, radius=0.14, name=f"A{8 + i:02d}_rise_p{i}")
-        label_in(b, [[(t, {"bold": True, "size": 16})], [(d, {"size": 13, "color": SUB})]])
+    text(s, 0.75, 3.92, 1.6, 0.4, "binar", size=15, face="semi", name="A05_fade_l1")
+    bw = (full - 1.6) * 22 / 150
+    box(s, 2.35, 3.96, bw, 0.36, fill=BLUE, shape=MSO_SHAPE.RECTANGLE, name="A05_wipe_b1")
+    text(s, 2.35 + bw + 0.15, 3.92, 2, 0.4, "22 B", size=15, face="semi", color=BLUE, name="A05_fade_v1")
+    text(s, 0.75, 4.52, 1.6, 0.4, "JSON", size=15, face="semi", color=FAINT, name="A06_fade_l2")
+    box(s, 2.35, 4.56, full - 1.6, 0.36, fill="C9D0E4", shape=MSO_SHAPE.RECTANGLE, name="A06_wipe_b2")
+    text(s, 9.6, 3.85, 2.95, 0.5, "~7× mai mic", size=26, face="head", color=BLUE, align=PP_ALIGN.RIGHT, name="A07_zoom_x7")
+    legend = [("CRC-16", "erori de transmisie", GREEN), ("HMAC-SHA256", "cadre false", YEL),
+              ("Nr. de secvență", "replay", BLUE_D), ("ACK de 11 B", "livrare confirmată", TEXT)]
+    for i, (t, d, col) in enumerate(legend):
+        x = 0.75 + i * 3.0
+        box(s, x, 5.58, 0.2, 0.2, fill=col, radius=0.25, name=f"A{8 + i:02d}_rise_k{i}")
+        text(s, x + 0.34, 5.48, 2.6, 0.4, t, size=17, face="semi", name=f"A{8 + i:02d}_rise_t{i}")
+        text(s, x + 0.34, 5.9, 2.6, 0.4, d, size=14, color=SUB, name=f"A{8 + i:02d}_rise_d{i}")
+    footer(s, "Protocolul", 6)
 
 
 def s_sensor():
-    s = slide("sensor", dark=True, notes="Surpriza principală: la ultrasonic, nu radioul consumă, ci măsurarea. Confirmarea "
-                                         "rapidă reduce latența de 2,4 ori practic fără energie în plus.")
-    motif(s, (-3.2, 4.4, 6.4, 6.4, 3.04, 6.93))
-    header(s, "02 · Senzorul ultrasonic", "Energia se duce pe măsurare, nu pe radio", 7)
-    home(s)
-    stat(s, 0.75, 2.1, 5.6, "67–92%", "din energia senzorului se consumă pe ping-urile ultrasonice", size=80, name_order=3)
-    text(s, 0.75, 4.75, 5.4, 1.4, "Magnetometrul se trezește singur când vine o mașină. Ultrasonicul trebuie să „întrebe” "
-                                  "periodic dacă locul e ocupat.", size=16, color=ON_DARK2, name="A04_fade_expl")
+    s = slide("sensor", bg=INK, notes="Surpriza principală: la ultrasonic, nu radioul consumă, ci măsurarea. Confirmarea "
+                                      "rapidă reduce latența de 2,4 ori practic fără energie în plus.")
+    backdrop(s, "radar_sweep_sq.png", x=8.3, y=-1.3, w=5.5, name="radar")
+    header(s, "Energia se duce pe măsurare, nu pe radio", w=6.6)
+    text(s, 0.66, 2.0, 7.2, 2.1, "67–92%", size=150, face="num", color=YEL, name="A03_zoom_stat", line=0.85)
+    text(s, 0.75, 4.05, 6.0, 0.8, "din energia senzorului se consumă pe ping-urile ultrasonice", size=19, color=ON_DARK2,
+         name="A03_fade_statl")
+    text(s, 0.75, 5.0, 6.0, 1.0, "Magnetometrul se trezește singur când vine o mașină. Ultrasonicul trebuie să „întrebe” "
+                                 "periodic dacă locul e ocupat.", size=15, color=ON_DARK3, name="A04_fade_expl")
     data = CategoryChartData()
     data.categories = ["Fără confirmare rapidă", "Cu confirmare rapidă", "Magnetometru (referință)"]
     data.add_series("Latența p95 (s)", (211, 87, 20))
-    gf = s.shapes.add_chart(XL_CHART_TYPE.BAR_CLUSTERED, Inches(6.9), Inches(2.05), Inches(5.7), Inches(3.6), data)
+    gf = s.shapes.add_chart(XL_CHART_TYPE.BAR_CLUSTERED, Inches(7.35), Inches(4.5), Inches(5.3), Inches(1.9), data)
     gf.name = "A05_wipe_chart"
     ch = gf.chart
-    style_chart(ch, dark=True, size=13)
+    style_chart(ch, dark=True, size=12)
     ch.has_title = True
     ch.chart_title.text_frame.text = "Latența p95 a detecției (s)"
     tr = ch.chart_title.text_frame.paragraphs[0].runs[0].font
-    tr.size, tr.color.rgb, tr.name = Pt(14), rgb(ON_DARK), FONT
+    tr.size, tr.color.rgb, tr.name, tr.bold = Pt(13), rgb(ON_DARK), "Barlow SemiBold", False
     ch.has_legend = False
     plot = ch.plots[0]
-    plot.gap_width = 55
-    plot.has_data_labels = True
-    dl = plot.data_labels
-    dl.font.size, dl.font.color.rgb, dl.position = Pt(14), rgb(WHITE), XL_LABEL_POSITION.OUTSIDE_END
-    dl.number_format, dl.number_format_is_linked = '0" s"', False
-    ser = plot.series[0]
-    for i, col in enumerate([FAINT, AMBER, NAVY2]):
-        pt = ser.points[i]
+    plot.gap_width = 45
+    data_labels(plot, WHITE, '0" s"').position = XL_LABEL_POSITION.OUTSIDE_END
+    for i, col in enumerate(["3A4A7A", YEL, MINT]):
+        pt = plot.series[0].points[i]
         pt.format.fill.solid()
         pt.format.fill.fore_color.rgb = rgb(col)
     ca, va = ch.category_axis, ch.value_axis
     ca.reverse_order = True
-    ca.tick_labels.font.color.rgb = rgb(ON_DARK)
+    ca.tick_labels.font.color.rgb = rgb(ON_DARK2)
     axis_line(ca, True)
     va.visible = False
     va.has_major_gridlines = False
-    va.maximum_scale = 260
-    text(s, 6.9, 5.85, 5.7, 0.9, "Confirmare rapidă: K−1 citiri la 10 s, cu fereastra mai lungă decât trecerea unui pieton "
-                                  "(~20 s), altfel apar detecții false.", size=13, color=ON_DARK2, name="A06_fade_note")
+    va.maximum_scale = 270
+    text(s, 7.45, 6.4, 5.2, 0.5, "Confirmare rapidă: K−1 citiri la 10 s, cu fereastra mai lungă decât trecerea unui pieton "
+                                 "(~20 s), altfel apar detecții false.", size=12, color=ON_DARK3, name="A06_fade_note")
+    footer(s, "Senzorul", 7)
 
 
 def s_mounts():
     s = slide("mounts", notes="Am optimizat 63 de configurații pentru două montaje. Pe baterie, în carosabil, ține 3 ani; "
                               "magnetometrul ar ține 10. Recomandarea: senzor pe stâlp, alimentat.")
-    motif(s, (-2.8, 4.3, 5.6, 5.6, 2.6, 6.6))
-    header(s, "02 · Montajul", "Unde montăm senzorul", 8)
-    home(s)
-    cards = [("În carosabil", "pe baterie", "3,0 ani", "autonomie", [("p95", "87 s"), ("acuratețe", "99,08%"), ("energie", "34 J/zi")], False),
-             ("Pe stâlp sau tavan", "alimentat", "33 s", "latența p95", [("acuratețe", "99,53%"), ("energie", "141 J/zi"),
-                                                                        ("sursă", "rețea / panou 0,5 W")], True),
-             ("Magnetometru", "referință, nu cerința", "10 ani", "autonomie", [("p95", "20 s"), ("acuratețe", "99,64%"),
-                                                                                ("energie", "10 J/zi")], False)]
-    for i, (t, sub, big, bigl, rows, rec) in enumerate(cards):
-        x = 0.75 + i * 4.0
-        fill = NAVY if rec else WHITE
-        tc, sc = (WHITE, ON_DARK2) if rec else (TEXT, SUB)
-        box(s, x, 1.95, 3.7, 4.85, fill=fill, radius=0.08, name=f"A{3 + i:02d}_rise_c{i}")
+    header(s, "Unde montăm senzorul")
+    cols = [("În carosabil", "pe baterie", "3,0 ani", "autonomie",
+             [("p95", "87 s"), ("acuratețe", "99,08%"), ("energie", "34 J/zi")], False),
+            ("Pe stâlp sau tavan", "alimentat", "33 s", "latența p95",
+             [("acuratețe", "99,53%"), ("energie", "141 J/zi"), ("sursă", "rețea / panou 0,5 W")], True),
+            ("Magnetometru", "referință, nu cerința", "10 ani", "autonomie",
+             [("p95", "20 s"), ("acuratețe", "99,64%"), ("energie", "10 J/zi")], False)]
+    for i, (t, sub, big, bigl, rows, rec) in enumerate(cols):
+        x = 0.75 + i * 4.2
+        tc, sc = (WHITE, ON_BLUE) if rec else (TEXT, SUB)
         if rec:
-            tag = box(s, x + 0.35, 2.25, 1.75, 0.38, fill=AMBER, radius=0.5, name=f"A{3 + i:02d}_rise_tag")
-            label_in(tag, "RECOMANDAT", size=11, color=INK, bold=True)
-        text(s, x + 0.35, 2.8, 3.1, 0.5, t, size=21, bold=True, color=tc, name=f"A{3 + i:02d}_rise_t{i}")
-        text(s, x + 0.35, 3.25, 3.1, 0.4, sub, size=14, color=sc, name=f"A{3 + i:02d}_rise_s{i}")
-        text(s, x + 0.35, 3.75, 3.1, 0.9, big, size=44, bold=True, color=AMBER if rec else NAVY, name=f"A{3 + i:02d}_rise_b{i}")
-        text(s, x + 0.35, 4.55, 3.1, 0.35, bigl, size=13, color=sc, name=f"A{3 + i:02d}_rise_bl{i}")
+            box(s, x - 0.35, 1.75, 4.0, 5.0, fill=BLUE, radius=0.06, name=f"A{3 + i:02d}_rise_panel")
+            tag = box(s, x, 2.02, 1.4, 0.36, fill=YEL, radius=0.5, name=f"A{3 + i:02d}_rise_tag")
+            label_in(tag, "Recomandat", size=12, color=TEXT, face="semi")
+        text(s, x, 2.6, 3.3, 0.5, t, size=24, face="head", color=tc, name=f"A{3 + i:02d}_rise_t{i}")
+        text(s, x, 3.08, 3.3, 0.4, sub, size=15, color=sc, name=f"A{3 + i:02d}_rise_s{i}")
+        bigc = YEL if rec else (BLUE if i == 0 else FAINT)
+        text(s, x, 3.5, 3.3, 1.0, big, size=60, face="num", color=bigc, name=f"A{3 + i:02d}_rise_b{i}", line=0.9)
+        text(s, x, 4.48, 3.3, 0.35, bigl, size=14, color=sc, name=f"A{3 + i:02d}_rise_bl{i}")
         for j, (k, v) in enumerate(rows):
-            yy = 5.15 + j * 0.47
-            text(s, x + 0.35, yy, 1.4, 0.35, k, size=14, color=sc, name=f"A{3 + i:02d}_rise_rk{i}{j}")
-            text(s, x + 1.55, yy, 1.85, 0.35, v, size=14, bold=True, color=tc, align=PP_ALIGN.RIGHT, name=f"A{3 + i:02d}_rise_rv{i}{j}")
+            yy = 5.08 + j * 0.47
+            rule(s, x, yy - 0.08, x + 3.25, yy - 0.08, color="5A72F7" if rec else LINE, width=0.75)
+            text(s, x, yy, 1.4, 0.35, k, size=14, color=sc, name=f"A{3 + i:02d}_rise_rk{i}{j}")
+            text(s, x + 1.2, yy, 2.05, 0.35, v, size=14, face="semi", color=tc, align=PP_ALIGN.RIGHT,
+                 name=f"A{3 + i:02d}_rise_rv{i}{j}")
+    footer(s, "Montajul", 8)
 
 
 def s_experiment():
     s = slide("exp", notes="Experimentul rulează rețeaua reală, nu doar o simulare: 4000 de procese-senzor virtuale trimit "
                            "UDP spre gateway, care publică în broker. Injectăm defectele pe rând.")
-    motif(s, (10.3, -2.9, 5.6, 5.6, 10.45, 1.75))
-    header(s, "03 · Experimentul", "4000 de senzori, o rețea reală, defecte injectate", 9)
-    home(s)
-    steps = [("1", "Regim normal", "măsurăm acuratețea și latența", NAVY),
-             ("2", "Atac radio", "200 de cadre: MAC fals, ID necunoscut, corupte, replay", RED),
-             ("3", "Brokerul cade", "oprit 15 s, apoi repornit", RED),
-             ("4", "Gateway-ul cade", "oprit 10 s, apoi repornit", RED)]
-    line = s.shapes.add_connector(MSO_CONNECTOR.STRAIGHT, Inches(1.35), Inches(2.85), Inches(11.25), Inches(2.85))
-    line.line.color.rgb = rgb(LINE)
-    line.line.width = Pt(3)
-    line.name = "A03_wipe_line"
-    for i, (n, t, d, col) in enumerate(steps):
+    header(s, "4000 de senzori, o rețea reală, defecte injectate")
+    steps = [("Regim normal", "măsurăm acuratețea și latența", BLUE),
+             ("Atac radio", "200 de cadre: MAC fals, ID necunoscut, corupte, replay", RED),
+             ("Brokerul cade", "oprit 15 s, apoi repornit", RED),
+             ("Gateway-ul cade", "oprit 10 s, apoi repornit", RED)]
+    rule(s, 1.15, 2.6, 11.15, 2.6, color=LINE, width=3, name="A03_wipe_line")
+    for i, (t, d, col) in enumerate(steps):
         x = 0.75 + i * 3.25
-        c = box(s, x + 0.3, 2.45, 0.8, 0.8, fill=col, shape=MSO_SHAPE.OVAL, name=f"A{4 + i:02d}_zoom_dot{i}")
-        label_in(c, n, size=22, color=WHITE, bold=True)
-        text(s, x, 3.5, 3.0, 0.45, t, size=20, bold=True, name=f"A{4 + i:02d}_rise_st{i}")
-        text(s, x, 4.0, 2.9, 1.0, d, size=14, color=SUB, name=f"A{4 + i:02d}_rise_sd{i}")
-    for i, (t, d) in enumerate([("2% și 20%", "pierderi pe legătura radio"), ("coalescing vs FIFO", "politica buffer-ului din gateway"),
-                                ("× 60", "timp simulat accelerat")]):
-        b = box(s, 0.75 + i * 4.0, 5.45, 3.7, 1.15, fill=WHITE, radius=0.12, name=f"A{8 + i:02d}_rise_m{i}")
-        label_in(b, [[(t, {"bold": True, "size": 19, "color": NAVY})], [(d, {"size": 13, "color": SUB})]])
-    text(s, 0.75, 6.85, 11.5, 0.35, "Acuratețea hărții = procentul senzorilor pe care backend-ul îi arată exact în starea lor reală.",
-         size=12, color=FAINT, name="A11_fade_def")
+        c = dot(s, x + 0.4, 2.6, 0.66, col, name=f"A{4 + i:02d}_zoom_dot{i}")
+        label_in(c, str(i + 1), size=20, color=WHITE, face="semi")
+        text(s, x, 3.2, 3.0, 0.45, t, size=22, face="head", name=f"A{4 + i:02d}_rise_st{i}")
+        text(s, x, 3.68, 2.9, 1.0, d, size=14, color=SUB, name=f"A{4 + i:02d}_rise_sd{i}")
+    conds = [("2% și 20%", "pierderi pe legătura radio"), ("coalescing sau FIFO", "politica buffer-ului din gateway"),
+             ("× 60", "timp simulat accelerat")]
+    rule(s, 0.75, 5.0, 12.58, 5.0, color=LINE, width=1, name="A08_fade_sep")
+    for i, (t, d) in enumerate(conds):
+        x = 0.75 + i * 4.0
+        text(s, x, 5.25, 3.7, 0.5, t, size=24, face="head", color=BLUE, name=f"A{8 + i:02d}_rise_m{i}")
+        text(s, x, 5.75, 3.7, 0.4, d, size=14, color=SUB, name=f"A{8 + i:02d}_rise_md{i}")
+    text(s, 0.75, 6.35, 11.5, 0.35, "Acuratețea hărții = procentul senzorilor pe care backend-ul îi arată exact în starea lor "
+                                    "reală.", size=12, color=FAINT, name="A11_fade_def")
+    footer(s, "Experimentul", 9)
 
 
 def s_results():
     s = slide("results", notes="Harta scade cât timp brokerul sau gateway-ul sunt oprite, dar revine la peste 99,9% în cel "
                                "mult 25 de secunde. La pana brokerului, gateway-ul ține aproape 4000 de mesaje și nu pierde niciunul.")
-    motif(s, (10.6, 4.4, 5.4, 5.4, 10.9, 6.1))
-    header(s, "03 · Rezultate", "Harta revine în sub 25 s după orice defect", 10)
-    home(s)
+    header(s, "Harta revine în sub 25 s după orice defect")
     data = CategoryChartData()
-    data.categories = ["Normal", "Atac radio", "Broker căzut", "Broker repornit", "Gateway căzut", "Gateway repornit", "După heartbeat"]
+    data.categories = ["Normal", "Atac radio", "Broker căzut", "Broker repornit", "Gateway căzut", "Gateway repornit",
+                       "După heartbeat"]
     data.add_series("coalescing, 2% pierderi", (99.97, 100.00, 91.95, 99.95, 94.12, 96.90, 99.95))
     data.add_series("coalescing, 20% pierderi", (99.77, 99.82, 91.67, 99.92, 94.29, 96.57, 99.87))
     data.add_series("FIFO, 2% pierderi", (99.92, 99.80, 91.82, 99.90, 94.27, 96.87, 99.97))
-    gf = s.shapes.add_chart(XL_CHART_TYPE.LINE_MARKERS, Inches(0.6), Inches(1.85), Inches(8.3), Inches(5.0), data)
+    gf = s.shapes.add_chart(XL_CHART_TYPE.LINE_MARKERS, Inches(0.6), Inches(1.7), Inches(8.5), Inches(5.0), data)
     gf.name = "A03_wipe_chart"
     ch = gf.chart
     style_chart(ch, size=12)
@@ -484,11 +489,13 @@ def s_results():
     va, ca = ch.value_axis, ch.category_axis
     va.minimum_scale, va.maximum_scale, va.major_unit = 90, 100, 2
     va.tick_labels.number_format, va.tick_labels.number_format_is_linked = '0"%"', False
-    gridlines(va)
+    va.has_major_gridlines = True
+    gl = va.major_gridlines.format.line
+    gl.color.rgb, gl.width = rgb("E9ECF5"), Pt(0.75)
     axis_line(va, visible=False)
     axis_line(ca)
     ca.tick_labels.font.size = Pt(11)
-    for ser, col, width in zip(ch.plots[0].series, [NAVY, AMBER, FAINT], [3, 2.25, 2.25]):
+    for ser, col, width in zip(ch.plots[0].series, [BLUE, "E0A100", "A9B1C6"], [3.5, 2.25, 2.25]):
         ser.format.line.color.rgb = rgb(col)
         ser.format.line.width = Pt(width)
         ser.smooth = False
@@ -497,153 +504,152 @@ def s_results():
         ser.marker.format.fill.solid()
         ser.marker.format.fill.fore_color.rgb = rgb(col)
         ser.marker.format.line.color.rgb = rgb(col)
-    for i, (big, small, col) in enumerate([("3989", "mesaje ținute în buffer cât brokerul e oprit", NAVY),
+    for i, (big, small, col) in enumerate([("3989", "mesaje ținute în buffer cât brokerul e oprit", BLUE),
                                            ("0", "mesaje pierdute la pana brokerului", GREEN),
-                                           ("~25 s", "până la 99,9% după căderea gateway-ului", "B07A00")]):
-        y = 1.95 + i * 1.65
-        box(s, 9.3, y, 3.35, 1.45, fill=WHITE, radius=0.12, name=f"A{4 + i:02d}_rise_cb{i}")
-        text(s, 9.6, y + 0.15, 2.9, 0.6, big, size=30, bold=True, color=col, name=f"A{4 + i:02d}_rise_cn{i}")
-        text(s, 9.6, y + 0.78, 2.9, 0.6, small, size=12, color=SUB, name=f"A{4 + i:02d}_rise_cl{i}")
+                                           ("~25 s", "până la 99,9% după căderea gateway-ului", TEXT)]):
+        y = 1.9 + i * 1.6
+        text(s, 9.6, y, 3.0, 0.8, big, size=48, face="num", color=col, name=f"A{4 + i:02d}_rise_cn{i}", line=0.9)
+        text(s, 9.6, y + 0.78, 3.0, 0.6, small, size=13, color=SUB, name=f"A{4 + i:02d}_rise_cl{i}")
+    footer(s, "Rezultate", 10)
 
 
 def s_numbers():
-    s = slide("numbers", dark=True, notes="Cifrele pe care le reținem din experiment.")
-    motif(s, (10.6, -3.4, 5.6, 5.6, 10.87, 0.69))
-    header(s, "03 · Pe scurt", "Ce a arătat rețeaua reală", 11)
-    home(s)
+    s = slide("numbers", bg=INK, notes="Cifrele pe care le reținem din experiment.")
+    backdrop(s, "radar_blue_sq.png", x=7.9, y=1.3, w=6.4, name="radar")
+    header(s, "Ce a arătat rețeaua reală")
     stats = [("99,97%", "acuratețea hărții în regim normal"), ("150 / 150", "cadre invalide respinse, fără ACK"),
              ("0", "mesaje pierdute când a căzut brokerul"), ("99,77%", "acuratețe și la 20% pierderi radio")]
     for i, (big, small) in enumerate(stats):
-        x = 0.75 + (i % 2) * 6.1
-        y = 2.0 + (i // 2) * 2.35
-        box(s, x, y, 5.7, 2.05, fill=NAVY, radius=0.1, name=f"A{3 + i:02d}_rise_bg{i}")
-        text(s, x + 0.45, y + 0.3, 5.0, 1.0, big, size=50, bold=True, color=AMBER, name=f"A{3 + i:02d}_zoom_n{i}")
-        text(s, x + 0.45, y + 1.3, 5.0, 0.5, small, size=16, color=ON_DARK2, name=f"A{3 + i:02d}_fade_l{i}")
+        x = 0.75 + (i % 2) * 3.85
+        y = 2.0 + (i // 2) * 2.3
+        text(s, x, y, 3.7, 1.0, big, size=64, face="num", color=YEL, name=f"A{3 + i:02d}_zoom_n{i}", line=0.9)
+        text(s, x, y + 1.08, 3.4, 0.7, small, size=16, color=ON_DARK2, name=f"A{3 + i:02d}_fade_l{i}")
+    footer(s, "Pe scurt", 11)
 
 
 def s_lessons():
     s = slide("lessons", notes="Trei defecte reale, găsite abia când am rulat rețeaua adevărată. Sunt în articol la lecții învățate.")
-    motif(s, (9.9, -3.3, 6.0, 6.0, 10.33, 1.31))
-    header(s, "03 · Lecții", "Ce n-a prins simularea", 12)
-    home(s)
-    cards = [("Socket UDP „surd” pe Windows", "După atac, ACK-urile spre portul închis al atacatorului dau WSAECONNRESET, "
-                                              "iar bucla asyncio nu mai citește.", "SelectorEventLoop pentru UDP"),
-             ("Colaps de congestie în broker", "Retrimiterea pe timer a mesajelor QoS 1 a îngropat backend-ul în duplicate: "
-                                               "acuratețea a scăzut la 59%.", "retrimitere doar la reconectare"),
-             ("Heartbeat-uri sincronizate", "Senzorii porniți odată trimiteau rafale de 4000 de mesaje la fiecare 20 s.",
-              "decalaj aleator + jitter ±10%")]
-    for i, (t, d, fix) in enumerate(cards):
-        x = 0.75 + i * 4.0
-        box(s, x, 2.0, 3.7, 4.7, fill=WHITE, radius=0.08, name=f"A{3 + i:02d}_rise_c{i}")
-        ic = box(s, x + 0.35, 2.35, 0.7, 0.7, fill="FBE4E2", shape=MSO_SHAPE.OVAL, name=f"A{3 + i:02d}_rise_i{i}")
-        label_in(ic, "!", size=22, color=RED, bold=True)
-        text(s, x + 0.35, 3.25, 3.05, 0.9, t, size=19, bold=True, name=f"A{3 + i:02d}_rise_t{i}")
-        text(s, x + 0.35, 4.15, 3.05, 1.6, d, size=14, color=SUB, name=f"A{3 + i:02d}_rise_d{i}")
-        fx = box(s, x + 0.35, 5.85, 3.0, 0.55, fill="E3F4EE", radius=0.3, name=f"A{3 + i:02d}_rise_f{i}")
-        label_in(fx, "✓  " + fix, size=12, color="0B6B4B", bold=True)
+    header(s, "Ce n-a prins simularea")
+    rows = [("Socket UDP „surd” pe Windows", "După atac, ACK-urile spre portul închis al atacatorului dau WSAECONNRESET, "
+                                             "iar bucla asyncio nu mai citește.", "SelectorEventLoop pentru UDP"),
+            ("Colaps de congestie în broker", "Retrimiterea pe timer a mesajelor QoS 1 a îngropat backend-ul în duplicate: "
+                                              "acuratețea a scăzut la 59%.", "retrimitere doar la reconectare"),
+            ("Heartbeat-uri sincronizate", "Senzorii porniți odată trimiteau rafale de 4000 de mesaje la fiecare 20 s.",
+             "decalaj aleator și jitter ±10%")]
+    text(s, 10.1, 1.62, 2.6, 0.3, "Reparația", size=12, color=FAINT, face="medium", name="A03_fade_fixh")
+    for i, (t, d, fix) in enumerate(rows):
+        y = 2.0 + i * 1.5
+        rule(s, 0.75, y - 0.12, 12.58, y - 0.12, color=LINE, width=1, name=f"A{3 + i:02d}_fade_r{i}")
+        text(s, 0.75, y + 0.05, 4.2, 0.9, t, size=21, face="head", name=f"A{3 + i:02d}_rise_t{i}", line=0.95)
+        text(s, 5.15, y + 0.08, 4.6, 1.2, d, size=14, color=SUB, name=f"A{3 + i:02d}_rise_d{i}")
+        dot(s, 10.17, y + 0.22, 0.14, GREEN, name=f"A{3 + i:02d}_rise_fd{i}")
+        text(s, 10.4, y + 0.08, 2.2, 1.0, fix, size=15, face="semi", color=GREEN, name=f"A{3 + i:02d}_rise_f{i}")
+    footer(s, "Lecții", 12)
 
 
 def s_app():
-    s = slide("app", notes="Aplicația: fiecare loc dintr-o parcare publică, citit din senzori; abonamentul unui navetist; "
-                           "rezervările. Rulează pe telefon prin Expo Go.")
-    motif(s, (-3.0, 3.9, 6.0, 6.0, 2.82, 5.3))
-    header(s, "04 · Aplicația", "Harta live, rezervări, abonamente", 13)
-    home(s)
-    shots = [("lot.png", "Fiecare loc, din senzori"), ("subscription.png", "Abonament pentru navetiști"),
-             ("bookings.png", "Rezervările și abonamentele")]
-    for i, (f, cap) in enumerate(shots):
-        x = 1.35 + i * 3.85
-        picture(s, SHOTS / f, x, 1.85, h=4.85, name=f"A{3 + i:02d}_rise_ph{i}")
-        text(s, x - 0.4, 6.85, 3.05, 0.35, cap, size=14, color=SUB, align=PP_ALIGN.CENTER, name=f"A{3 + i:02d}_fade_cap{i}")
+    s = slide("app", notes="Aplicația: harta cu locurile libere, citite din senzori; pagina unui loc privat, care are senzorul "
+                           "lui; rezervarea o dată sau cu abonament. Rulează pe telefon prin Expo Go.")
+    header(s, "Harta live, rezervări, abonamente")
+    shots = [("app_home.png", "Locurile libere, pe hartă", 1.85), ("app_spot.png", "Un loc privat, cu senzorul lui", 1.6),
+             ("app_book.png", "Rezervare o dată sau abonament", 1.85)]
+    for i, (f, cap, y) in enumerate(shots):
+        cx = 2.75 + i * 3.92
+        h = 4.6
+        w = h * 390 / 844
+        phone(s, f, cx - w / 2, y, h=h, name=f"A{3 + i:02d}_rise_ph{i}")
+        text(s, cx - 1.7, y + h + 0.15, 3.4, 0.35, cap, size=14, color=SUB, align=PP_ALIGN.CENTER,
+             name=f"A{3 + i:02d}_fade_cap{i}")
+    footer(s, "Aplicația", 13)
 
 
 def s_market():
     s = slide("market", notes="Peste parcările publice: locuri private închiriate pe orar. Fiecare are senzorul lui, deci "
                               "sosirea și plecarea sunt măsurate. Marja de plecare se adaptează la punctualitatea fiecăruia.")
-    motif(s, (10.4, -3.1, 5.8, 5.8, 10.33, 0.19))
-    header(s, "04 · Piața privată", "Locuri private, verificate de senzor", 14)
-    home(s)
+    header(s, "Locuri private, verificate de senzor")
     steps = [("Gazda își listează locul", "senzorul se înrolează automat prin MQTT"),
              ("Senzorul vede mașina", "sosirea apare în aplicație în ~4 s"),
              ("Plecarea se măsoară", "întârzierea nu se mai declară, se citește")]
     for i, (t, d) in enumerate(steps):
-        y = 2.0 + i * 1.12
-        dot = box(s, 0.75, y + 0.05, 0.55, 0.55, fill=NAVY, shape=MSO_SHAPE.OVAL, name=f"A{3 + i:02d}_zoom_sd{i}")
-        label_in(dot, str(i + 1), size=15, color=WHITE, bold=True)
-        text(s, 1.55, y, 5.0, 0.4, t, size=18, bold=True, name=f"A{3 + i:02d}_rise_st{i}")
-        text(s, 1.55, y + 0.42, 5.0, 0.4, d, size=14, color=SUB, name=f"A{3 + i:02d}_rise_sd{i}")
-    f = box(s, 0.75, 5.45, 5.8, 1.3, fill=NAVY, radius=0.12, name="A06_rise_formula")
-    label_in(f, [[("B = m · ln(p / ε)", {"bold": True, "size": 24, "color": WHITE})],
-                 [("marja de plecare, din punctualitatea dovedită a șoferului", {"size": 13, "color": ON_DARK2})]])
+        y = 1.95 + i * 1.08
+        c = dot(s, 1.02, y + 0.3, 0.52, BLUE, name=f"A{3 + i:02d}_zoom_sd{i}")
+        label_in(c, str(i + 1), size=16, color=WHITE, face="semi")
+        text(s, 1.55, y, 5.0, 0.4, t, size=20, face="head", name=f"A{3 + i:02d}_rise_st{i}")
+        text(s, 1.55, y + 0.42, 5.0, 0.4, d, size=14, color=SUB, name=f"A{3 + i:02d}_rise_sx{i}")
+    rule(s, 0.75, 5.25, 6.55, 5.25, color=LINE, width=1, name="A06_fade_fsep")
+    text(s, 0.75, 5.4, 5.8, 0.6, "B = m · ln(p / ε)", size=32, face="head", color=BLUE, name="A06_rise_formula")
+    text(s, 0.75, 6.0, 5.8, 0.5, "marja de plecare, din punctualitatea dovedită a șoferului", size=14, color=SUB,
+         name="A06_fade_formulal")
     data = CategoryChartData()
     data.categories = ["Fără marjă", "Marjă fixă 30 min", "Marjă adaptivă"]
     data.add_series("Conflicte la 1000 de rezervări", (10.5, 2.5, 1.5))
-    gf = s.shapes.add_chart(XL_CHART_TYPE.COLUMN_CLUSTERED, Inches(7.1), Inches(1.95), Inches(5.6), Inches(4.4), data)
+    gf = s.shapes.add_chart(XL_CHART_TYPE.COLUMN_CLUSTERED, Inches(7.1), Inches(1.85), Inches(5.6), Inches(4.45), data)
     gf.name = "A07_wipe_chart"
     ch = gf.chart
     style_chart(ch, size=12)
     ch.has_title = True
     ch.chart_title.text_frame.text = "Conflicte la 1000 de rezervări"
     tr = ch.chart_title.text_frame.paragraphs[0].runs[0].font
-    tr.size, tr.color.rgb, tr.name = Pt(14), rgb(TEXT), FONT
+    tr.size, tr.color.rgb, tr.name, tr.bold = Pt(14), rgb(TEXT), "Barlow SemiBold", False
     ch.has_legend = False
     plot = ch.plots[0]
     plot.gap_width = 70
-    plot.has_data_labels = True
-    dl = plot.data_labels
-    dl.font.size, dl.font.color.rgb, dl.position = Pt(14), rgb(TEXT), XL_LABEL_POSITION.OUTSIDE_END
-    dl.number_format, dl.number_format_is_linked = "0.0", False
-    for i, col in enumerate([FAINT, "C5CCDC", NAVY]):
+    data_labels(plot, TEXT, "0.0", size=20).position = XL_LABEL_POSITION.OUTSIDE_END
+    for i, col in enumerate(["C9D0E4", "9AA6CF", BLUE]):
         pt = plot.series[0].points[i]
         pt.format.fill.solid()
         pt.format.fill.fore_color.rgb = rgb(col)
     ch.value_axis.visible = False
     ch.value_axis.has_major_gridlines = False
     axis_line(ch.category_axis)
-    text(s, 7.1, 6.45, 5.6, 0.5, "Simulare: 900 de șoferi, 350 de gazde, 8864 de cereri în 21 de zile.", size=12,
+    text(s, 7.1, 6.4, 5.6, 0.35, "Simulare: 900 de șoferi, 350 de gazde, 8864 de cereri în 21 de zile.", size=12,
          color=FAINT, name="A08_fade_note")
+    footer(s, "Piața privată", 14)
 
 
 def s_limits():
     s = slide("limits", notes="Spunem direct ce nu am demonstrat și ce urmează.")
-    motif(s, (10.4, -3.3, 5.8, 5.8, 10.81, 1.15))
-    header(s, "Onest", "Limite și pașii următori", 15)
-    home(s)
-    cols = [("Ce nu am demonstrat încă", RED, ["Ocuparea e simulată, nu măsurată pe străzi reale",
-                                                "Energia per ping e o ipoteză, nemăsurată pe hardware",
-                                                "Totul rulează pe un laptop: latența nu include radioul",
-                                                "Brokerul nu are TLS și nici QoS 2"]),
-            ("Ce urmează", GREEN, ["Prototip ESP32 + JSN-SR04T, cu energia măsurată",
-                                   "LoRaWAN în locul UDP-ului simulat",
-                                   "TLS între gateway și broker (sau Mosquitto)",
-                                   "Buffer local în senzor, pentru căderea gateway-ului"])]
-    for i, (t, col, items) in enumerate(cols):
-        x = 0.75 + i * 6.1
-        box(s, x, 1.95, 5.7, 4.85, fill=WHITE, radius=0.08, name=f"A{3 + i:02d}_rise_c{i}")
-        text(s, x + 0.45, 2.3, 5.0, 0.5, t, size=21, bold=True, color=col, name=f"A{3 + i:02d}_rise_t{i}")
+    header(s, "Limite și pașii următori")
+    cols = [("Ce nu am demonstrat încă", False, ["Ocuparea e simulată, nu măsurată pe străzi reale",
+                                                 "Energia per ping e o ipoteză, nemăsurată pe hardware",
+                                                 "Totul rulează pe un laptop: latența nu include radioul",
+                                                 "Brokerul nu are TLS și nici QoS 2"]),
+            ("Ce urmează", True, ["Prototip ESP32 + JSN-SR04T, cu energia măsurată",
+                                  "LoRaWAN în locul UDP-ului simulat",
+                                  "TLS între gateway și broker (sau Mosquitto)",
+                                  "Buffer local în senzor, pentru căderea gateway-ului"])]
+    for i, (t, nxt, items) in enumerate(cols):
+        x = 0.75 + i * 6.25
+        text(s, x, 1.95, 5.6, 0.5, t, size=24, face="head", color=BLUE if nxt else TEXT, name=f"A{3 + i:02d}_rise_t{i}")
         for j, it in enumerate(items):
-            yy = 3.05 + j * 0.9
-            d = box(s, x + 0.45, yy + 0.08, 0.2, 0.2, fill=col, shape=MSO_SHAPE.OVAL, name=f"A{3 + i:02d}_rise_dot{i}{j}")
-            text(s, x + 0.85, yy, 4.6, 0.8, it, size=16, name=f"A{3 + i:02d}_rise_it{i}{j}")
+            yy = 2.75 + j * 0.92
+            rule(s, x, yy - 0.15, x + 5.6, yy - 0.15, color=LINE, width=1, name=f"A{3 + i:02d}_rise_rl{i}{j}")
+            if nxt:
+                dot(s, x + 0.1, yy + 0.18, 0.2, BLUE, name=f"A{3 + i:02d}_rise_dot{i}{j}")
+            else:
+                dot(s, x + 0.1, yy + 0.18, 0.2, WHITE, line=FAINT, lw=1.75, name=f"A{3 + i:02d}_rise_dot{i}{j}")
+            text(s, x + 0.45, yy, 5.1, 0.8, it, size=17, name=f"A{3 + i:02d}_rise_it{i}{j}")
+    footer(s, "Limite", 15)
 
 
 def s_end():
-    s = slide("end", dark=True, notes="Răspunsul la întrebarea experimentală, în trei rânduri. Codul și datele sunt publice.")
-    motif(s, (7.2, -1.6, 8.4, 8.4, 14.05, 3.0))
-    text(s, 0.75, 0.62, 9, 0.4, "CONCLUZIE", size=13, color=AMBER, bold=True, name="A01_fade_k")
-    text(s, 0.75, 1.0, 11, 0.9, "Răspunsul la întrebare", size=40, bold=True, name="A02_rise_t")
+    s = slide("end", bg=INK, notes="Răspunsul la întrebarea experimentală, în trei rânduri. Codul și datele sunt publice.")
+    backdrop(s, "end_map.jpg", name="map")
+    text(s, 0.75, 0.7, 11, 0.9, "Răspunsul la întrebare", size=44, face="head", name="A02_rise_title")
     rows = [("18×", "mai puțin trafic radio decât raportarea periodică, cu acuratețe peste 99%"),
             ("67–92%", "din energie se duce pe măsurare: senzorul se montează pe stâlp, alimentat"),
             ("< 25 s", "până când harta revine după pene; atacurile radio nu trec")]
     for i, (big, small) in enumerate(rows):
-        y = 2.35 + i * 1.18
-        text(s, 0.75, y, 2.7, 0.9, big, size=40, bold=True, color=AMBER, name=f"A{3 + i:02d}_rise_b{i}")
-        text(s, 3.5, y + 0.14, 8.5, 0.9, small, size=20, color=WHITE, name=f"A{3 + i:02d}_rise_s{i}")
-    link = text(s, 0.75, 6.05, 7.5, 0.4, "github.com/cibu-eduard-30122/parksync", size=16, color=ON_DARK2, name="A06_fade_link")
+        y = 2.0 + i * 1.22
+        text(s, 0.75, y, 2.9, 1.0, big, size=54, face="num", color=YEL, name=f"A{3 + i:02d}_rise_b{i}", line=0.9)
+        text(s, 3.75, y + 0.2, 7.6, 0.9, small, size=20, color=WHITE, name=f"A{3 + i:02d}_rise_s{i}")
+    link = text(s, 0.75, 5.95, 7.5, 0.4, "github.com/cibu-eduard-30122/parksync", size=16, face="medium", color=ON_DARK2,
+                name="A06_fade_link")
     link.click_action.hyperlink.address = "https://github.com/cibu-eduard-30122/parksync"
-    text(s, 0.75, 6.45, 9, 0.35, "Eduard-George Cibu · Alex Goga · Vlad Botanel · Mihnea Dobocan", size=13, color=ON_DARK2,
+    text(s, 0.75, 6.38, 9, 0.35, "Eduard-George Cibu, Alex Goga, Vlad Botanel, Mihnea Dobocan", size=13, color=ON_DARK3,
          name="A06_fade_team")
-    text(s, 8.3, 5.75, 4.3, 1.0, "Întrebări?", size=48, bold=True, align=PP_ALIGN.RIGHT, name="A07_zoom_q")
+    text(s, 8.1, 5.55, 4.5, 1.1, "Întrebări?", size=60, face="head", align=PP_ALIGN.RIGHT, name="A07_zoom_q")
+    text(s, W - 4.05, 7.02, 3.3, 0.3, "Hartă © OpenStreetMap", size=10, color=ON_DARK3, align=PP_ALIGN.RIGHT)
 
 
 def build():
@@ -651,9 +657,10 @@ def build():
               s_numbers, s_lessons, s_app, s_market, s_limits, s_end):
         f()
     agenda = SLIDES["agenda"]
-    for card, key in agenda.agenda_cards:
-        card.click_action.target_slide = SLIDES[key]
-    for key, s in SLIDES.items():
+    for shapes, key in agenda.agenda_bays:
+        for sh in shapes:
+            sh.click_action.target_slide = SLIDES[key]
+    for s in SLIDES.values():
         for sh in s.shapes:
             if sh.name == "nav_home":
                 sh.click_action.target_slide = agenda
@@ -693,7 +700,9 @@ def animate():
                 eff.Timing.TriggerDelayTime = 0.0 if order == prev else 0.05
                 prev = order
         print("animații:", sum(s.TimeLine.MainSequence.Count for s in deck.Slides))
-        deck.Save()
+        # fonturile Barlow intră în fișier, ca prezentarea să arate la fel pe calculatorul din sală
+        # PowerPoint încorporează fonturile doar la „Salvare ca” sub alt nume; -1 = msoTrue (constantă Office)
+        deck.SaveAs(FileName=str(TMP), FileFormat=c.ppSaveAsOpenXMLPresentation, EmbedTrueTypeFonts=-1)
         PREVIEW.mkdir(exist_ok=True)
         for old in PREVIEW.glob("*.png"):
             old.unlink()
@@ -702,6 +711,8 @@ def animate():
         print("animat și exportat:", deck.Slides.Count, "slide-uri")
     finally:
         deck.Close()
+    if TMP.exists():
+        TMP.replace(OUT)
 
 
 if __name__ == "__main__":
